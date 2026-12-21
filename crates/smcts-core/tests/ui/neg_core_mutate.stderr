@@ -1,0 +1,48 @@
+error[E0603]: tuple struct constructor `CoreWriteCap` is private
+ --> tests/ui/neg_core_mutate.rs:7:52
+  |
+7 |     let _ = core.push_proved(&smcts_core::machine::CoreWriteCap(()), clause);
+  |                                                    ^^^^^^^^^^^^ private tuple struct constructor
+  |
+ ::: src/machine.rs
+  |
+  | pub(crate) struct CoreWriteCap(());
+  |                                -- a constructor is private if any of the fields is private
+  |
+note: the tuple struct constructor `CoreWriteCap` is defined here
+ --> src/machine.rs
+  |
+  | pub(crate) struct CoreWriteCap(());
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0624]: method `push_proved` is private
+ --> tests/ui/neg_core_mutate.rs:7:18
+  |
+7 |       let _ = core.push_proved(&smcts_core::machine::CoreWriteCap(()), clause);
+  |                    ^^^^^^^^^^^ private method
+  |
+ ::: src/registers.rs
+  |
+  | /         pub(crate) fn push_proved(
+  | |             &mut self,
+  | |             _cap: &CoreWriteCap,
+  | |             clause: Clause,
+  | |         ) -> Result<ClauseId, CoreError> {
+  | |________________________________________- private method defined here
+
+error[E0616]: field `clauses` of struct `NegativeCore` is private
+ --> tests/ui/neg_core_mutate.rs:8:18
+  |
+8 |     let _ = core.clauses.len();
+  |                  ^^^^^^^ private field
+  |
+help: a method `clauses` also exists, call it with parentheses
+  |
+8 |     let _ = core.clauses().len();
+  |                         ++
+
+error[E0616]: field `clause_records` of struct `NegativeCore` is private
+ --> tests/ui/neg_core_mutate.rs:9:18
+  |
+9 |     let _ = core.clause_records.len();
+  |                  ^^^^^^^^^^^^^^ private field
