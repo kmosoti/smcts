@@ -1,0 +1,27 @@
+[package]
+name = "smcts-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "smcts"
+path = "src/main.rs"
+
+[dependencies]
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smcts-bridge.workspace = true
+smcts-core.workspace = true
+smcts-jepa.workspace = true
+smcts-verifier.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

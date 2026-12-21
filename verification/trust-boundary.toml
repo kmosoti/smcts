@@ -1,0 +1,71 @@
+# Trust-boundary policy for smcts (ADR-0001).
+# Checked by `cargo xtask check-trust-boundary --base <ref>`.
+
+[protected.specification]
+paths = [
+    "docs/",
+]
+
+[protected.verifier]
+paths = [
+    "xtask/",
+    "verification/",
+    "crates/*/tests/",
+    ".github/",
+    ".cargo/",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/*/Cargo.toml",
+    "rust-toolchain.toml",
+]
+
+[implementation]
+paths = [
+    "crates/*/src/",
+]
+
+[scan]
+exempt = [
+    "verification/trust-boundary.toml",
+    "xtask/src/arch.rs",
+    "xtask/src/trust_boundary.rs",
+]
+
+[[escape_hatch]]
+pattern = "#[ignore"
+reason = "an ignored test proves nothing"
+
+[[escape_hatch]]
+pattern = "--skip"
+reason = "a test left out of a run proves nothing in that run"
+
+[[escape_hatch]]
+pattern = "allow(clippy::unwrap_used"
+unless_line_contains = ["cfg_attr(test"]
+reason = "unwrap outside tests must be explicitly declared"
+
+[[escape_hatch]]
+pattern = "allow(clippy::expect_used"
+unless_line_contains = ["cfg_attr(test"]
+reason = "expect outside tests must be explicitly declared"
+
+[[escape_hatch]]
+pattern = "allow(clippy::panic"
+unless_line_contains = ["cfg_attr(test"]
+reason = "panic outside tests must be explicitly declared"
+
+[[escape_hatch]]
+pattern = "allow(clippy::todo"
+reason = "todo is forbidden"
+
+[[escape_hatch]]
+pattern = "allow(clippy::unimplemented"
+reason = "unimplemented is forbidden"
+
+[[escape_hatch]]
+pattern = "allow(unsafe_code"
+reason = "unsafe_code is forbidden in Phase 0 smcts"
+
+[[escape_hatch]]
+pattern = "expect(unsafe_code"
+reason = "unsafe_code is forbidden in Phase 0 smcts"

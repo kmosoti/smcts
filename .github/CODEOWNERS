@@ -1,0 +1,12 @@
+# Review routing. GitHub requires an approving review from the owner of every
+# path a pull request touches when `require_code_owner_review` is active.
+
+*                                   @kmosoti
+/xtask/                             @kmosoti
+/.github/                           @kmosoti
+/verification/                      @kmosoti
+/Cargo.toml                         @kmosoti
+/Cargo.lock                         @kmosoti
+/rust-toolchain.toml                @kmosoti
+/AGENTS.md                          @kmosoti
+/CONTRIBUTING.md                    @kmosoti

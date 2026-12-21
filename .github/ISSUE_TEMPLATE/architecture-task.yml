@@ -1,0 +1,40 @@
+name: Architecture / Implementation Task
+description: Propose or sequence a contract, invariant, or slice implementation task.
+title: ""
+labels: ["architecture"]
+body:
+  - type: input
+    id: parent_epic
+    attributes:
+      label: Parent Epic
+      description: Link the parent epic (for example, #1).
+    validations:
+      required: true
+  - type: input
+    id: layer
+    attributes:
+      label: Target Crate Boundary
+      description: For example, `smcts-core`, `smcts-verifier`, `smcts-jepa`, `smcts-bridge`, `smcts-harness`, or `xtask`.
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: Contract and Failure Condition
+      description: Define inputs, outputs, invariants, and exact failure behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: complexity
+    attributes:
+      label: Time, Space, and LOC Bounds
+      description: Specify worst-case/amortized time and space complexity ceilings and confirm `<= 350` LOC per `.rs` file.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Verification Evidence
+      description: Specify the deterministic test, `proptest` soak, `varisat` check, or CI gate that proves this contract holds.
+    validations:
+      required: true

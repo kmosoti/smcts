@@ -1,0 +1,33 @@
+name: Epic
+description: Track a multi-issue architectural phase across smcts crate boundaries.
+title: "[Epic] "
+labels: ["epic"]
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective and Scope
+      description: State the capability and how it tests or advances the Stratified 2RA / SMCTS architecture.
+    validations:
+      required: true
+  - type: textarea
+    id: layers
+    attributes:
+      label: Crate Boundaries
+      description: Identify which crates (`smcts-core`, `smcts-verifier`, `smcts-jepa`, `smcts-bridge`, `smcts-harness`, `xtask`) this epic touches.
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Architectural Invariants
+      description: List the mechanical invariants (`I1`–`I6`), `<= 350` LOC cap, and Rust `1.100.1` guarantees enforced.
+    validations:
+      required: true
+  - type: textarea
+    id: exit_criteria
+    attributes:
+      label: Exit Criteria and Verification Evidence
+      description: Concrete artifacts, checks, or gates required before closing this epic.
+    validations:
+      required: true

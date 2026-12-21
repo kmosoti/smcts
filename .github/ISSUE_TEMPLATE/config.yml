@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Sans-I/O Architecture Specification
+    url: https://github.com/kmosoti/smcts/blob/main/docs/architecture/01-sans-io-architecture.md
+    about: Review crate boundaries, system invariants I1-I6, and file limits before opening an issue.

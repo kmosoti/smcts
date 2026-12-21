@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/smcts-core",
+    "crates/smcts-verifier",
+    "crates/smcts-jepa",
+    "crates/smcts-bridge",
+    "crates/smcts-harness",
+    "xtask",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+version = "0.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[workspace.dependencies]
+smcts-core = { path = "crates/smcts-core" }
+smcts-verifier = { path = "crates/smcts-verifier" }
+smcts-jepa = { path = "crates/smcts-jepa" }
+smcts-bridge = { path = "crates/smcts-bridge" }
+rand = "0.9"
+rand_chacha = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+proptest = "1"
+varisat = "0.2.2"
+trybuild = "1"
