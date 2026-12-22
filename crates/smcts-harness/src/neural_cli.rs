@@ -139,11 +139,33 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
             (ControlMode::NoEnergy, "NO_ENERGY"),
             (ControlMode::Oracle, "ORACLE"),
         ] {
+            let den_w = if mode == ControlMode::NoEnergy {
+                0.0
+            } else {
+                base_opts.denoiser_weight
+            };
             schedule.push((
                 AblationConfig::A3,
                 NeuralRunOptions {
                     control_mode: mode,
+                    denoiser_weight: den_w,
                     label_override: Some(lbl),
+                    ..base_opts
+                },
+            ));
+        }
+        if ckpt.denoiser_weight > 0.0 || p.denoiser_weight > 0.0 {
+            let den_w = if p.denoiser_weight > 0.0 {
+                p.denoiser_weight
+            } else {
+                1.0
+            };
+            schedule.push((
+                AblationConfig::A3,
+                NeuralRunOptions {
+                    control_mode: ControlMode::NoEnergy,
+                    denoiser_weight: den_w,
+                    label_override: Some("DENOISER_NO_ENERGY"),
                     ..base_opts
                 },
             ));
@@ -172,7 +194,11 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
             } else {
                 &[]
             };
-            for seed in 0..p.seeds as u64 {
+            for offset in 0..p.seeds as u64 {
+                let seed = p
+                    .base_seed
+                    .checked_add(offset)
+                    .ok_or_else(|| format!("seed overflow: {} + {offset}", p.base_seed))?;
                 let recs = run_neural_episode(
                     active,
                     active_ens,
@@ -241,6 +267,7 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
 
     let summary = serde_json::json!({
         "backend": backend.name(),
+        "base_seed": p.base_seed,
         "core_mode": if ckpt.core_mode.is_empty() { "isolated" } else { &ckpt.core_mode },
         "requested_core_mode": p.core_mode.as_str(),
         "unconfounded": true,

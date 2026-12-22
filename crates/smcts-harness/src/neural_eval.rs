@@ -188,21 +188,32 @@ pub fn neural_cem_plan(
             }
         }
 
+        let mean_den = den_sums.iter().copied().sum::<f32>() / (samples.max(1) as f32);
+        let den_active = mean_den.is_finite() && mean_den > 1e-6;
         let mut scored: Vec<(f32, usize, LatentVec, bool)> = Vec::with_capacity(samples);
         for i in 0..samples {
             if ood_flags[i] {
                 ood_hits += 1;
             }
             let z_cell = ckpt.project_to_cell(&z_batch[i]);
-            let e = evaluate_energy(
-                &z_cell,
-                &eff_mu,
-                inp.goal_anchor,
-                inp.exclusions,
-                &energy_cfg,
-            );
+            let e = if inp.control_mode == ControlMode::NoEnergy {
+                0.0f32
+            } else {
+                evaluate_energy(
+                    &z_cell,
+                    &eff_mu,
+                    inp.goal_anchor,
+                    inp.exclusions,
+                    &energy_cfg,
+                )
+            };
+            let den_term = if den_active {
+                den_sums[i] / mean_den
+            } else {
+                0.0
+            };
             let score = e - 0.5 * rew_sums[i]
-                + den_w * den_sums[i]
+                + den_w * den_term
                 + if min_feas[i] < 0.25 { 1.5 } else { 0.0 };
             if score < best_score {
                 best_score = score;
