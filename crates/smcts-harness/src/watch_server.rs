@@ -2,6 +2,7 @@ use crate::a2ui::bootstrap_frame;
 use crate::config::RunSpec;
 use crate::pilot::run_single_live;
 use crate::watch_http::{WatchState, handle_client};
+use crate::watch_spindle::WatchSpindleTailer;
 use smcts_core::registers::fnv1a_64;
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -96,6 +97,7 @@ fn watcher_loop(
     tick_ms: u64,
     stop: Arc<AtomicBool>,
     shared: Arc<(Mutex<WatchState>, Condvar)>,
+    mut spindle_tailer: WatchSpindleTailer,
 ) {
     let mut last_sig: Option<(u128, u64, u64)> = None;
     let mut events_offset = 0u64;
@@ -148,11 +150,20 @@ fn watcher_loop(
         if changed {
             shared.1.notify_all();
         }
+        spindle_tailer.poll();
         thread::sleep(Duration::from_millis(tick_ms));
     }
+    spindle_tailer.finish();
 }
 
 pub fn start_watch_server(config: WatchConfig) -> Result<WatchHandle, String> {
+    start_watch_server_with_spindle(config, None)
+}
+
+pub fn start_watch_server_with_spindle(
+    config: WatchConfig,
+    spindle_socket: Option<PathBuf>,
+) -> Result<WatchHandle, String> {
     let fps = config.fps.clamp(1, 60);
     let tick_ms = (1000 / u64::from(fps)).max(1);
     let (surface_file, events_file, live_dir) = resolve_watch_paths(&config.watch_path);
@@ -191,10 +202,18 @@ pub fn start_watch_server(config: WatchConfig) -> Result<WatchHandle, String> {
         });
     }
 
+    let spindle_tailer = WatchSpindleTailer::new(&live_dir, spindle_socket.as_deref());
     let w_stop = Arc::clone(&stop);
     let w_shared = Arc::clone(&shared);
     let w_join = thread::spawn(move || {
-        watcher_loop(surface_file, events_file, tick_ms, w_stop, w_shared);
+        watcher_loop(
+            surface_file,
+            events_file,
+            tick_ms,
+            w_stop,
+            w_shared,
+            spindle_tailer,
+        );
     });
 
     let a_stop = Arc::clone(&stop);
