@@ -7,6 +7,7 @@ use crate::core_loop::{
 };
 use crate::features::{zendo_goal_anchor, zendo_snapshot_to_features};
 use crate::live_emitter::LiveEmitter;
+use crate::neural_crafter_aux::{make_cegar_policy, make_conformal_schedule};
 use crate::neural_eval::{
     NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
     build_neural_latent_model, neural_cem_plan, push_cell_witness,
@@ -14,7 +15,7 @@ use crate::neural_eval::{
 use crate::schemas::{zendo_action_schemas, zendo_fluent_specs};
 use crate::telemetry::PilotRecord;
 use crate::zendo_policy::select_zendo_step;
-use smcts_bridge::{CegarPolicy, CellRegistry, ConformalSchedule};
+use smcts_bridge::CellRegistry;
 use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{CellId, FluentId, Lit, Stage};
@@ -52,19 +53,8 @@ pub fn run_neural_zendo(
     let mut core = SmctsCore::new(config.core_config(ladder[0]));
     let mut registry = CellRegistry::new();
     let mut witnesses: BTreeMap<CellId, Vec<([f32; 24], bool)>> = BTreeMap::new();
-    let eff_q = ckpt.effective_linf_quantile();
-    let sched = if opts.annealed {
-        ConformalSchedule::budget_annealed(eff_q, 64, 0.50)
-    } else if config.conformal_enabled() {
-        ConformalSchedule::fixed(eff_q)
-    } else {
-        ConformalSchedule::fixed(0.0)
-    };
-    let policy = if config.cegar_d_max() > 0 {
-        CegarPolicy::phase1_hysteresis()
-    } else {
-        CegarPolicy::eager()
-    };
+    let sched = make_conformal_schedule(ckpt.effective_linf_quantile(), config, opts.annealed);
+    let policy = make_cegar_policy(config);
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), FluentId(0)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
@@ -107,7 +97,7 @@ pub fn run_neural_zendo(
             )?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let goal_anchor = match opts.target_anchor {
-                TargetAnchorMode::Subgoal => {
+                TargetAnchorMode::Subgoal | TargetAnchorMode::Terminal => {
                     let g_obs = pack_obs_input(&zendo_goal_anchor(&snap, &consistent), &[]);
                     let g_z = backend.encode_domain(&g_obs, DOMAIN_ZENDO, perf)?;
                     ckpt.project_to_cell(&g_z)
@@ -149,6 +139,7 @@ pub fn run_neural_zendo(
                     hint_action: rctx.hint_action.map(|a| a.0 as usize),
                     denoiser_weight: opts.denoiser_weight,
                     disagreement_threshold: opts.disagreement_threshold,
+                    potential_shaping: opts.potential_shaping,
                     budget: rung_budget,
                     horizon: 2,
                     seed: cem_seed,

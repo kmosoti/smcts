@@ -1,3 +1,4 @@
+use crate::schemas::CrafterSubgoal;
 use smcts_bridge::{CellRegistry, ConformalCalibrator, HyperCell};
 use smcts_core::SmctsCore;
 use smcts_core::provenance::AtomKind;
@@ -111,6 +112,49 @@ pub fn crafter_goal_anchor(snap: &CrafterSnapshot) -> LatentVec {
         CrafterTask::SurvivalHazard => {
             feat.has_table = true;
             feat.sword_tier = feat.sword_tier.max(1);
+        }
+    }
+    encode_crafter(&feat)
+}
+
+/// Clamps only the active symbolic `R+` subgoal target features with zero BFS moves.
+#[must_use]
+pub fn crafter_subgoal_anchor(snap: &CrafterSnapshot, subgoal: CrafterSubgoal) -> LatentVec {
+    let mut feat = crafter_snapshot_to_features(snap);
+    match subgoal {
+        CrafterSubgoal::GatherWood(_) => {
+            feat.nearest_tree_dist = 0.0;
+            feat.nearest_tree_dx = 0.0;
+            feat.nearest_tree_dy = 0.0;
+            feat.wood += 1.0;
+        }
+        CrafterSubgoal::PlaceTable => {
+            feat.has_table = true;
+            feat.wood = (feat.wood - 2.0).max(0.0);
+        }
+        CrafterSubgoal::CraftWoodPickaxe => feat.wood_pickaxe = true,
+        CrafterSubgoal::GatherStone(_) => {
+            feat.nearest_stone_dist = 0.0;
+            feat.nearest_stone_dx = 0.0;
+            feat.nearest_stone_dy = 0.0;
+            feat.stone += 1.0;
+        }
+        CrafterSubgoal::CraftStonePickaxe => feat.stone_pickaxe = true,
+        CrafterSubgoal::GatherCoal(_) => feat.coal += 1.0,
+        CrafterSubgoal::GatherIron(_) => {
+            feat.nearest_iron_dist = 0.0;
+            feat.nearest_iron_dx = 0.0;
+            feat.nearest_iron_dy = 0.0;
+            feat.iron += 1.0;
+        }
+        CrafterSubgoal::PlaceFurnace => feat.has_furnace = true,
+        CrafterSubgoal::CraftIronPickaxe => feat.iron_pickaxe = true,
+        CrafterSubgoal::CraftWoodSword => feat.sword_tier = feat.sword_tier.max(1),
+        CrafterSubgoal::DefeatZombie => {
+            feat.nearest_hazard_dist = 0.0;
+            feat.nearest_hazard_dx = 0.0;
+            feat.nearest_hazard_dy = 0.0;
+            feat.goal_tier_progress = 1.0;
         }
     }
     encode_crafter(&feat)

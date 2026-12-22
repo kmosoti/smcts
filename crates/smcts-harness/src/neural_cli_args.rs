@@ -17,6 +17,8 @@ pub struct NeuralPilotArgs {
     pub disagreement_threshold: f32,
     pub target_anchor: TargetAnchorMode,
     pub core_mode: CoreMode,
+    pub cem_horizon: usize,
+    pub potential_shaping: bool,
 }
 
 pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, String> {
@@ -35,6 +37,8 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
         disagreement_threshold: 0.0,
         target_anchor: TargetAnchorMode::Subgoal,
         core_mode: CoreMode::Isolated,
+        cem_horizon: 0,
+        potential_shaping: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -86,6 +90,10 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
                 parsed.core_mode =
                     CoreMode::parse(&v).ok_or_else(|| format!("invalid --core-mode: {v}"))?;
             }
+            "--cem-horizon" => {
+                parsed.cem_horizon = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--potential-shaping" => parsed.potential_shaping = true,
             other => return Err(format!("unknown flag for neural-pilot: {other}")),
         }
         i += 1;

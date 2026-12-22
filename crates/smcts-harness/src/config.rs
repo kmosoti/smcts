@@ -318,6 +318,7 @@ impl ControlMode {
 pub enum TargetAnchorMode {
     #[default]
     Subgoal,
+    Terminal,
     Current,
 }
 
@@ -326,6 +327,7 @@ impl TargetAnchorMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "subgoal" | "target" => Some(Self::Subgoal),
+            "terminal" | "goal" => Some(Self::Terminal),
             "current" | "self" => Some(Self::Current),
             _ => None,
         }

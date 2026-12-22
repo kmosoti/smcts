@@ -109,11 +109,29 @@ fn write_split(
     if rebalance {
         // Assign fresh episode_id values per cloned episode so duplicate (episode_id, step)
         // keys never collide and break contiguous multi-step rollout sequence building.
+        // At most 2 clones per episode: 1 milestone/zendo pass + 1 rare-transition full-episode pass.
         let mut remap = std::collections::BTreeMap::new();
+        let mut rare_eps = std::collections::BTreeSet::new();
         let mut extra = Vec::new();
         for r in &records {
             if (r.env == "crafter" && r.progress >= 0.45) || r.env == "zendo" {
                 let new_ep = *remap.entry(r.episode_id).or_insert_with(|| {
+                    let id = *next_episode_id;
+                    *next_episode_id += 1;
+                    id
+                });
+                let mut cloned = r.clone();
+                cloned.episode_id = new_ep;
+                extra.push(cloned);
+            }
+            if (r.env == "crafter" && r.action >= 7 && r.feasible) || r.progress >= 0.25 {
+                rare_eps.insert(r.episode_id);
+            }
+        }
+        let mut rare_remap = std::collections::BTreeMap::new();
+        for r in &records {
+            if rare_eps.contains(&r.episode_id) {
+                let new_ep = *rare_remap.entry(r.episode_id).or_insert_with(|| {
                     let id = *next_episode_id;
                     *next_episode_id += 1;
                     id
