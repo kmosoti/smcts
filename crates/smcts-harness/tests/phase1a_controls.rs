@@ -91,9 +91,35 @@ fn no_energy_zeros_total_energy_including_goal_and_exclusions() {
         (ControlMode::NoEnergy, 0.0),
         11,
     );
+    let mut perf = NeuralPerfCounters::default();
+    let full_annealed = neural_cem_plan(
+        &NeuralCemPlanInput {
+            backend: &backend,
+            ensemble: &[],
+            domain_id: 0,
+            z_curr: &z,
+            mu_prior: &mu_b,
+            goal_anchor: Some(&anchor),
+            exclusions: &big_box,
+            cfg: AblationConfig::A3,
+            conformal_r: 0.1,
+            annealed: true,
+            control_mode: ControlMode::NoEnergy,
+            hint_action: None,
+            denoiser_weight: 0.0,
+            disagreement_threshold: 0.0,
+            budget: 64,
+            horizon: 2,
+            seed: 11,
+        },
+        &mut perf,
+    )
+    .expect("annealed no-energy plan");
     assert_eq!(bare.actions, full.actions);
     assert_eq!(bare.best_cell, full.best_cell);
     assert_eq!(bare.samples_2d, full.samples_2d);
+    assert_eq!(bare.actions, full_annealed.actions);
+    assert_eq!(bare.best_cell, full_annealed.best_cell);
 
     let n_none = plan(
         &backend,
@@ -219,37 +245,52 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
             ),
         );
     }
-    let b1_diverged = (0..8u64).any(|seed| {
-        let task = TaskKind::Crafter(CrafterTask::WoodTable);
-        let s = run_neural_episode(
-            &backend,
-            &[],
-            task,
-            AblationConfig::B1,
-            sub,
-            64,
-            seed,
-            &mut perf,
-            None,
-        )
-        .expect("b1 sub");
-        let c = run_neural_episode(
-            &backend,
-            &[],
-            task,
-            AblationConfig::B1,
-            cur,
-            64,
-            seed,
-            &mut perf,
-            None,
-        )
-        .expect("b1 cur");
-        (s[0].steps, s[0].verifier_calls, s[0].ood_events)
-            != (c[0].steps, c[0].verifier_calls, c[0].ood_events)
-    });
-    assert!(
-        b1_diverged,
-        "B1 must receive goal_anchor and diverge between Subgoal and Current"
-    );
+    for task in [
+        TaskKind::Crafter(CrafterTask::WoodTable),
+        TaskKind::Zendo(ZendoRuleFamily::SingleFeature),
+    ] {
+        let b1_diverged = (0..16u64).any(|seed| {
+            let s = run_neural_episode(
+                &backend,
+                &[],
+                task,
+                AblationConfig::B1,
+                sub,
+                64,
+                seed,
+                &mut perf,
+                None,
+            )
+            .expect("b1 sub");
+            let c = run_neural_episode(
+                &backend,
+                &[],
+                task,
+                AblationConfig::B1,
+                cur,
+                64,
+                seed,
+                &mut perf,
+                None,
+            )
+            .expect("b1 cur");
+            (
+                s[0].solved,
+                s[0].steps,
+                s[0].verifier_calls,
+                s[0].ood_events,
+                s[0].cegar_splits,
+            ) != (
+                c[0].solved,
+                c[0].steps,
+                c[0].verifier_calls,
+                c[0].ood_events,
+                c[0].cegar_splits,
+            )
+        });
+        assert!(
+            b1_diverged,
+            "B1 on {task:?} must receive goal_anchor and diverge between Subgoal and Current"
+        );
+    }
 }
