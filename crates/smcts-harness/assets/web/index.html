@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<script>try{var t=localStorage.getItem("color-scheme");if(t==="light"||t==="dark")document.querySelector('meta[name="color-scheme"]').content=t;}catch(e){}</script>
+<link rel="icon" href="data:,">
+<script>try{var t=localStorage.getItem("color-scheme")||localStorage.getItem("theme");var d=t==="dark"?"dark":(t==="light"||t==="warm-light")?"light":null;if(d){document.querySelector('meta[name="color-scheme"]').content=d;document.documentElement.dataset.theme=t==="warm-light"?"warm-light":d;}}catch(e){}</script>
 <title>SMCTS — Live A2UI Observatory</title>
 <style>
 :root {
@@ -22,8 +23,11 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
 }
-:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
-:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+html[data-theme="dark"] { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+html[data-theme="light"],
+html[data-theme="warm-light"] { color-scheme: light; }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13px; line-height: 1.4; }
@@ -47,21 +51,28 @@ header {
 .controls { display: flex; align-items: center; gap: 8px; }
 
 button.theme-toggle {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px; min-width: 44px; padding: 0 14px;
   border-radius: 6px; border: 1px solid var(--border); background: var(--surface-alt);
   color: var(--ink); cursor: pointer; font-size: 12px;
 }
 .opt-light, .opt-dark { display: none; }
 @media (prefers-color-scheme: dark) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .opt-light { display: inline; }
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])):not([data-theme="light"]):not([data-theme="warm-light"]) .opt-light { display: inline; }
 }
 @media (prefers-color-scheme: light) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="dark"])) .opt-dark { display: inline; }
+  :root:not(:has(> head > meta[name="color-scheme"][content="dark"])):not([data-theme="dark"]) .opt-dark { display: inline; }
 }
-:root:has(> head > meta[name="color-scheme"][content="dark"]) .opt-light { display: inline; }
-:root:has(> head > meta[name="color-scheme"][content="dark"]) .opt-dark { display: none; }
-:root:has(> head > meta[name="color-scheme"][content="light"]) .opt-dark { display: inline; }
-:root:has(> head > meta[name="color-scheme"][content="light"]) .opt-light { display: none; }
+html[data-theme="dark"] .opt-light,
+:root:has(> head > meta[name="color-scheme"][content="dark"]):not([data-theme="light"]):not([data-theme="warm-light"]) .opt-light { display: inline; }
+html[data-theme="dark"] .opt-dark,
+:root:has(> head > meta[name="color-scheme"][content="dark"]):not([data-theme="light"]):not([data-theme="warm-light"]) .opt-dark { display: none; }
+html[data-theme="light"] .opt-dark,
+html[data-theme="warm-light"] .opt-dark,
+:root:has(> head > meta[name="color-scheme"][content="light"]):not([data-theme="dark"]) .opt-dark { display: inline; }
+html[data-theme="light"] .opt-light,
+html[data-theme="warm-light"] .opt-light,
+:root:has(> head > meta[name="color-scheme"][content="light"]):not([data-theme="dark"]) .opt-light { display: none; }
 
 main#a2ui-root {
   display: grid; gap: 10px; padding: 10px; min-height: 0;
@@ -138,22 +149,63 @@ canvas#latent-canvas { width: 220px; height: 220px; max-width: 100%; border: 1px
 <main id="a2ui-root" aria-live="polite"></main>
 <script>
 (function(){
+  const rootEl = document.documentElement;
   const meta = document.querySelector('meta[name="color-scheme"]');
+  const themeBtn = document.getElementById('theme-btn');
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   function currentSystem() { return mq.matches ? 'dark' : 'light'; }
   function currentRendered() {
+    const dt = rootEl.getAttribute('data-theme');
+    if (dt === 'dark') return 'dark';
+    if (dt === 'light' || dt === 'warm-light') return 'light';
     return (meta.content === 'light' || meta.content === 'dark') ? meta.content : currentSystem();
   }
-  document.getElementById('theme-btn').addEventListener('click', function(){
+  function syncThemeUi() {
+    const mode = currentRendered();
+    themeBtn.textContent = mode === 'dark' ? 'Light mode' : 'Dark mode';
+  }
+  themeBtn.addEventListener('click', function(){
     const target = currentRendered() === 'dark' ? 'light' : 'dark';
     try {
-      if (target === currentSystem()) { localStorage.removeItem('color-scheme'); meta.content = 'light dark'; }
-      else { localStorage.setItem('color-scheme', target); meta.content = target; }
-    } catch (e) { meta.content = target; }
+      if (target === currentSystem()) {
+        localStorage.removeItem('color-scheme');
+        localStorage.removeItem('theme');
+        meta.content = 'light dark';
+        rootEl.removeAttribute('data-theme');
+      } else {
+        localStorage.setItem('color-scheme', target);
+        localStorage.setItem('theme', target);
+        meta.content = target;
+        rootEl.dataset.theme = target;
+      }
+    } catch (e) {
+      meta.content = target;
+      rootEl.dataset.theme = target;
+    }
+    syncThemeUi();
   });
+  new MutationObserver(function(){
+    const dt = rootEl.getAttribute('data-theme');
+    const nextMeta = dt === 'dark' ? 'dark' : (dt === 'light' || dt === 'warm-light') ? 'light' : null;
+    if (nextMeta && meta.content !== nextMeta) meta.content = nextMeta;
+    syncThemeUi();
+  }).observe(rootEl, { attributes: true, attributeFilter: ['data-theme'] });
   window.addEventListener('storage', function(ev){
-    if (ev.key === 'color-scheme') meta.content = (ev.newValue === 'light' || ev.newValue === 'dark') ? ev.newValue : 'light dark';
+    if (ev.key === 'color-scheme' || ev.key === 'theme') {
+      const v = ev.newValue;
+      const d = v === 'dark' ? 'dark' : (v === 'light' || v === 'warm-light') ? 'light' : null;
+      if (d) {
+        meta.content = d;
+        rootEl.dataset.theme = v === 'warm-light' ? 'warm-light' : d;
+      } else {
+        meta.content = 'light dark';
+        rootEl.removeAttribute('data-theme');
+      }
+      syncThemeUi();
+    }
   });
+  mq.addEventListener('change', syncThemeUi);
+  syncThemeUi();
 
   const TILE_META = {
     0: ['#30363d', '#'], 1: ['#2f6f3e', '.'], 2: ['#9e8b5b', ','], 3: ['#6d685f', ':'],

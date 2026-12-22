@@ -147,6 +147,12 @@ pub fn handle_client(
         "/api/events" => {
             handle_sse(stream, tick_ms, stop, shared);
         }
+        "/favicon.ico" => {
+            let head =
+                "HTTP/1.1 204 No Content\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.flush();
+        }
         _ => {
             let _ = write_http_response(&mut stream, "404 Not Found", "text/plain", b"not found");
         }
