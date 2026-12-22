@@ -1,6 +1,9 @@
 use crate::a2ui::ContinuousLatentModel;
-use crate::config::{AblationConfig, TaskKind};
+use crate::config::{AblationConfig, ControlMode, TaskKind};
 use crate::live_emitter::LiveEmitter;
+pub use crate::neural_backend::{
+    NeuralBackend, NeuralPerfCounters, NeuralRunOptions, compute_ensemble_disagreement,
+};
 use crate::neural_crafter::run_neural_crafter;
 use crate::neural_zendo::run_neural_zendo;
 use crate::telemetry::PilotRecord;
@@ -8,94 +11,17 @@ use rand::RngCore;
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 use smcts_core::types::CellId;
+use smcts_jepa::embed::l2_distance_sq;
 use smcts_jepa::{
-    ACTION_DIM, ExclusionBox, JepaCheckpoint, LatentVec, NEURAL_LATENT_DIM, NeuralStepOutput,
-    OBS_INPUT_DIM, blend_prior_anchor, evaluate_energy,
+    ACTION_DIM, ExclusionBox, LatentVec, NEURAL_LATENT_DIM, blend_prior_anchor, evaluate_energy,
+    point_in_exclusion_padded,
 };
 use std::collections::BTreeMap;
-use std::time::Instant;
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NeuralPerfCounters {
-    pub encode_calls: usize,
-    pub batch_calls: usize,
-    pub infer_ns: u64,
-}
-
-pub enum NeuralBackend<'a> {
-    Cpu(&'a JepaCheckpoint),
-    #[cfg(feature = "neural-burn")]
-    Burn {
-        ckpt: &'a JepaCheckpoint,
-        rt: &'a smcts_jepa::neural_burn::NeuralBurnRuntime,
-    },
-}
-
-impl<'a> NeuralBackend<'a> {
-    #[must_use]
-    pub const fn ckpt(&self) -> &'a JepaCheckpoint {
-        match self {
-            Self::Cpu(c) => c,
-            #[cfg(feature = "neural-burn")]
-            Self::Burn { ckpt, .. } => ckpt,
-        }
-    }
-
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::Cpu(_) => "cpu",
-            #[cfg(feature = "neural-burn")]
-            Self::Burn { rt, .. } => {
-                if rt.is_cuda() {
-                    "burn-cuda"
-                } else {
-                    "burn-flex"
-                }
-            }
-        }
-    }
-
-    pub fn encode(
-        &self,
-        obs: &[f32; OBS_INPUT_DIM],
-        perf: &mut NeuralPerfCounters,
-    ) -> Result<[f32; NEURAL_LATENT_DIM], String> {
-        let t0 = Instant::now();
-        let out: [f32; NEURAL_LATENT_DIM] = match self {
-            Self::Cpu(c) => c.encode_cpu(obs),
-            #[cfg(feature = "neural-burn")]
-            Self::Burn { rt, .. } => rt.encode_single(obs)?,
-        };
-        perf.encode_calls += 1;
-        perf.infer_ns += t0.elapsed().as_nanos() as u64;
-        Ok(out)
-    }
-
-    pub fn predict_batch(
-        &self,
-        z_batch: &[[f32; NEURAL_LATENT_DIM]],
-        actions: &[usize],
-        perf: &mut NeuralPerfCounters,
-    ) -> Result<Vec<NeuralStepOutput>, String> {
-        let t0 = Instant::now();
-        let out: Vec<NeuralStepOutput> = match self {
-            Self::Cpu(c) => z_batch
-                .iter()
-                .zip(actions.iter())
-                .map(|(z, &a)| c.predict_step_cpu(z, a))
-                .collect(),
-            #[cfg(feature = "neural-burn")]
-            Self::Burn { rt, .. } => rt.predict_batch(z_batch, actions)?,
-        };
-        perf.batch_calls += 1;
-        perf.infer_ns += t0.elapsed().as_nanos() as u64;
-        Ok(out)
-    }
-}
 
 pub struct NeuralCemPlanInput<'a> {
     pub backend: &'a NeuralBackend<'a>,
+    pub ensemble: &'a [NeuralBackend<'a>],
+    pub domain_id: u8,
     pub z_curr: &'a [f32; NEURAL_LATENT_DIM],
     pub mu_prior: &'a LatentVec,
     pub goal_anchor: Option<&'a LatentVec>,
@@ -103,8 +29,10 @@ pub struct NeuralCemPlanInput<'a> {
     pub cfg: AblationConfig,
     pub conformal_r: f32,
     pub annealed: bool,
-    pub warm_start: bool,
-    pub stale_budget_clauses: usize,
+    pub control_mode: ControlMode,
+    pub hint_action: Option<usize>,
+    pub denoiser_weight: f32,
+    pub disagreement_threshold: f32,
     pub budget: u32,
     pub horizon: usize,
     pub seed: u64,
@@ -116,17 +44,16 @@ pub struct NeuralCemResult {
     pub ood_hits: usize,
     pub best_cell: LatentVec,
     pub best_feas: f32,
+    pub max_disagreement: f32,
+    pub disagreement_stop: bool,
     pub samples_2d: Vec<[f32; 3]>,
 }
 
 #[must_use]
 pub fn point_in_exclusions(exclusions: &[ExclusionBox], z: &LatentVec) -> bool {
-    exclusions.iter().any(|b| {
-        b.lo.iter()
-            .zip(b.hi.iter())
-            .zip(z.iter())
-            .all(|((&l, &h), &zv)| zv >= l && zv <= h)
-    })
+    exclusions
+        .iter()
+        .any(|b| point_in_exclusion_padded(z, b, 0.0))
 }
 
 pub fn neural_cem_plan(
@@ -134,17 +61,37 @@ pub fn neural_cem_plan(
     perf: &mut NeuralPerfCounters,
 ) -> Result<NeuralCemResult, String> {
     let ckpt = inp.backend.ckpt();
-    let mut samples = ((inp.budget as usize) / 2).clamp(16, 64);
-    let mut iters = 2usize;
-    if inp.warm_start {
-        samples = (samples / 2).max(12);
-        iters = 1;
-    }
-    if inp.stale_budget_clauses > 0 {
-        samples = (samples + 16).min(96);
-    }
+    // Compute-matched rollout budget across all configs (zero warm_start/stale multipliers).
+    let samples = ((inp.budget as usize) / 2).clamp(16, 64);
+    let iters = 2usize;
     let mut rng = ChaCha8Rng::seed_from_u64(inp.seed);
+
+    if inp.control_mode == ControlMode::Random {
+        let actions: Vec<usize> = (0..inp.horizon)
+            .map(|_| (rng.next_u64() as usize) % ACTION_DIM)
+            .collect();
+        return Ok(NeuralCemResult {
+            actions,
+            evals: 0,
+            ood_hits: 0,
+            best_cell: ckpt.project_to_cell(inp.z_curr),
+            best_feas: 0.5,
+            max_disagreement: 0.0,
+            disagreement_stop: false,
+            samples_2d: Vec::new(),
+        });
+    }
+
     let mut probs = vec![[1.0f32 / ACTION_DIM as f32; ACTION_DIM]; inp.horizon];
+    if let Some(hint) = inp.hint_action {
+        let h_idx = hint % ACTION_DIM;
+        probs[0][h_idx] += 0.5;
+        let sum: f32 = probs[0].iter().sum();
+        for p in &mut probs[0] {
+            *p /= sum;
+        }
+    }
+
     let mut best_actions = vec![0usize; inp.horizon];
     let mut best_score = f32::INFINITY;
     let mut best_cell = ckpt.project_to_cell(inp.z_curr);
@@ -152,17 +99,26 @@ pub fn neural_cem_plan(
     let mut samples_2d = Vec::new();
     let mut evals = 0usize;
     let mut ood_hits = 0usize;
+    let mut max_disagreement = 0.0f32;
+    let mut disagreement_stop = false;
 
     let mut energy_cfg = inp.cfg.energy_config(inp.conformal_r);
     if inp.annealed {
         energy_cfg.grounded = true;
+    }
+    if inp.control_mode == ControlMode::NoEnergy {
+        energy_cfg.manifold_weight = 0.0;
+        energy_cfg.repulse_weight = 0.0;
+        energy_cfg.conformal_radius = 0.0;
     }
     let eff_mu = if inp.annealed {
         blend_prior_anchor(inp.mu_prior, inp.goal_anchor, 0.35)
     } else {
         *inp.mu_prior
     };
+    // Unified OOD threshold across ALL configs (no D1 p95 vs D2 p99 asymmetry).
     let norm_cap = ckpt.sigreg_stats.p99_norm.max(12.0);
+    let den_w = inp.denoiser_weight.max(0.0);
 
     for _ in 0..iters {
         let mut seqs: Vec<Vec<usize>> = Vec::with_capacity(samples);
@@ -186,23 +142,49 @@ pub fn neural_cem_plan(
 
         let mut z_batch = vec![*inp.z_curr; samples];
         let mut rew_sums = vec![0.0f32; samples];
+        let mut den_sums = vec![0.0f32; samples];
         let mut min_feas = vec![1.0f32; samples];
         let mut ood_flags = vec![false; samples];
 
         for t in 0..inp.horizon {
             let step_acts: Vec<usize> = seqs.iter().map(|s| s[t]).collect();
-            let preds = inp.backend.predict_batch(&z_batch, &step_acts, perf)?;
+            let preds =
+                inp.backend
+                    .predict_batch_domain(&z_batch, &step_acts, inp.domain_id, perf)?;
             evals += preds.len();
+
+            if inp.disagreement_threshold > 0.0 && !inp.ensemble.is_empty() {
+                let mut all_p = Vec::with_capacity(1 + inp.ensemble.len());
+                all_p.push(preds.clone());
+                for peer in inp.ensemble {
+                    let pp =
+                        peer.predict_batch_domain(&z_batch, &step_acts, inp.domain_id, perf)?;
+                    evals += pp.len();
+                    all_p.push(pp);
+                }
+                let dis = compute_ensemble_disagreement(&all_p);
+                let step_max = dis.into_iter().fold(0.0f32, f32::max);
+                if step_max > max_disagreement {
+                    max_disagreement = step_max;
+                }
+                if step_max > inp.disagreement_threshold {
+                    disagreement_stop = true;
+                    perf.disagreement_stops += 1;
+                }
+            }
+
             for (i, pred) in preds.into_iter().enumerate() {
                 z_batch[i] = pred.z_next;
                 rew_sums[i] += pred.reward + 0.2 * pred.progress_readout;
+                den_sums[i] += pred.denoiser_penalty;
                 min_feas[i] = min_feas[i].min(pred.feasibility_prob);
                 let z_norm = z_batch[i].iter().map(|&v| v * v).sum::<f32>().sqrt();
-                if z_norm > norm_cap
-                    || (!energy_cfg.grounded && z_norm > ckpt.sigreg_stats.p95_norm)
-                {
+                if z_norm > norm_cap {
                     ood_flags[i] = true;
                 }
+            }
+            if disagreement_stop {
+                break;
             }
         }
 
@@ -219,7 +201,9 @@ pub fn neural_cem_plan(
                 inp.exclusions,
                 &energy_cfg,
             );
-            let score = e - 0.5 * rew_sums[i] + if min_feas[i] < 0.25 { 1.5 } else { 0.0 };
+            let score = e - 0.5 * rew_sums[i]
+                + den_w * den_sums[i]
+                + if min_feas[i] < 0.25 { 1.5 } else { 0.0 };
             if score < best_score {
                 best_score = score;
                 best_actions = seqs[i].clone();
@@ -235,6 +219,9 @@ pub fn neural_cem_plan(
             .take(12)
             .map(|&(_, _, zc, is_ood)| [zc[0], zc[1], if is_ood { 1.0 } else { 0.0 }])
             .collect();
+        if disagreement_stop {
+            break;
+        }
         let elite = (samples / 4).max(2);
         for (t, prob_row) in probs.iter_mut().enumerate() {
             let mut counts = [0.25f32; ACTION_DIM];
@@ -254,6 +241,8 @@ pub fn neural_cem_plan(
         ood_hits,
         best_cell,
         best_feas,
+        max_disagreement,
+        disagreement_stop,
         samples_2d,
     })
 }
@@ -284,7 +273,14 @@ pub fn build_neural_latent_model(
     ood_events: usize,
 ) -> ContinuousLatentModel {
     let ecfg = config.energy_config(margin);
-    let e_tot = evaluate_energy(z_cell, mu_prior, Some(z_cell), exclusions, &ecfg);
+    let e_tot = evaluate_energy(
+        z_cell,
+        mu_prior,
+        Some(&cem_res.best_cell),
+        exclusions,
+        &ecfg,
+    );
+    let e_prior_cell = 0.5 * ecfg.manifold_weight.max(0.0) * l2_distance_sq(z_cell, mu_prior);
     let z_norm = z_neural.iter().map(|&v| v * v).sum::<f32>().sqrt();
     ContinuousLatentModel {
         z_current_2d: [z_cell[0], z_cell[1]],
@@ -295,8 +291,8 @@ pub fn build_neural_latent_model(
             .iter()
             .map(|b| [b.lo[0], b.lo[1], b.hi[0], b.hi[1]])
             .collect(),
-        e_prior: 0.5 * ecfg.manifold_weight * z_norm * z_norm,
-        e_repulse: e_tot.max(0.0),
+        e_prior: e_prior_cell,
+        e_repulse: (e_tot - e_prior_cell).max(0.0),
         energy_norm: e_tot,
         z_norm,
         conformal_radius: margin,
@@ -307,9 +303,10 @@ pub fn build_neural_latent_model(
 #[allow(clippy::too_many_arguments)]
 pub fn run_neural_episode(
     backend: &NeuralBackend<'_>,
+    ensemble: &[NeuralBackend<'_>],
     task: TaskKind,
     config: AblationConfig,
-    annealed: bool,
+    opts: NeuralRunOptions,
     max_budget: u32,
     seed: u64,
     perf: &mut NeuralPerfCounters,
@@ -317,10 +314,10 @@ pub fn run_neural_episode(
 ) -> Result<Vec<PilotRecord>, String> {
     match task {
         TaskKind::Crafter(ct) => run_neural_crafter(
-            backend, ct, config, annealed, max_budget, seed, perf, emitter,
+            backend, ensemble, ct, config, opts, max_budget, seed, perf, emitter,
         ),
         TaskKind::Zendo(zf) => run_neural_zendo(
-            backend, zf, config, annealed, max_budget, seed, perf, emitter,
+            backend, ensemble, zf, config, opts, max_budget, seed, perf, emitter,
         ),
     }
 }

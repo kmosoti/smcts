@@ -1,26 +1,39 @@
 pub mod cem;
 pub mod checkpoint;
+pub mod core_mode;
 pub mod embed;
 pub mod energy;
 #[cfg(feature = "neural-burn")]
 pub mod neural_burn;
 #[cfg(feature = "neural-burn")]
+pub mod neural_codec;
+#[cfg(feature = "neural-burn")]
+pub mod neural_loss;
+#[cfg(feature = "neural-burn")]
+pub mod neural_runtime;
+#[cfg(feature = "neural-burn")]
 pub mod neural_train;
 pub mod sigreg;
+#[cfg(feature = "neural-burn")]
+pub mod train_rollout;
+pub mod weights;
 pub mod world_model;
 
 pub use cem::{CemCandidate, CemConfig, CemOutcome, CemPlanner};
 pub use checkpoint::{
     ACTION_DIM, JepaCheckpoint, NEURAL_CKPT_SCHEMA, NEURAL_LATENT_DIM, NeuralArchConfig,
-    NeuralStepOutput, OBS_INPUT_DIM, SigRegNormStats, fit_orthogonal_projector, pack_obs_input,
-    sigreg_diagnostics_from_latents,
+    NeuralStepOutput, OBS_INPUT_DIM, SigRegNormStats, fit_orthogonal_projector, fit_pca_projector,
+    pack_obs_input, sigreg_diagnostics_from_latents,
 };
+pub use core_mode::{CoreMode, CoreModulationWeights, DOMAIN_CRAFTER, DOMAIN_ZENDO};
 pub use embed::{
     CrafterFeatures, LATENT_DIM, LatentVec, ZendoFeatures, encode_crafter, encode_zendo,
 };
 pub use energy::{
     EnergyConfig, ExclusionBox, blend_prior_anchor, dist_box_padded, evaluate_energy,
+    point_in_exclusion_padded,
 };
+pub use sigreg::{fit_feasibility_temperature, split_conformal_quantile_slice};
 pub use world_model::{EpsilonLevel, LatentStepPrediction, predict_step, splitmix64};
 
 use rand::RngCore;

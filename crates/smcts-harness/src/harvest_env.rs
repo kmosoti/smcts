@@ -83,6 +83,8 @@ pub fn harvest_crafter_episode(
             progress,
             feasible,
             terminal,
+            domain_id: 0,
+            rule_index: None,
         });
         if terminal {
             break;
@@ -118,10 +120,12 @@ pub fn harvest_zendo_episode(
         let prev_n = cons_before.len().max(1) as f32;
 
         let roll = rng.next_u64() % 100;
-        let (action_idx, feasible, solved) = if cons_before.len() == 1 && roll < 80 {
+        let (action_idx, rule_idx_opt, feasible, solved) = if cons_before.len() == 1 && roll < 80 {
+            let ri = all_rules.iter().position(|r| r == &cons_before[0]);
             let v = env.submit_hypothesis(cons_before[0]);
             (
                 1usize,
+                ri,
                 matches!(v, HypothesisVerdict::Accepted),
                 env.snapshot().solved,
             )
@@ -129,12 +133,12 @@ pub fn harvest_zendo_episode(
             && let Some(koan) = pick_splitting_koan(&cons_before)
         {
             let ok = env.test_koan(koan).is_ok();
-            (0usize, ok, env.snapshot().solved)
+            (0usize, None, ok, env.snapshot().solved)
         } else {
             let r_idx = (rng.next_u64() as usize) % all_rules.len();
             let v = env.submit_hypothesis(all_rules[r_idx]);
             let ok = matches!(v, HypothesisVerdict::Accepted);
-            (2 + (r_idx % 15), ok, env.snapshot().solved)
+            (2 + (r_idx % 15), Some(r_idx), ok, env.snapshot().solved)
         };
 
         let snap_after = env.snapshot();
@@ -171,6 +175,8 @@ pub fn harvest_zendo_episode(
             progress,
             feasible,
             terminal,
+            domain_id: 1,
+            rule_index: rule_idx_opt,
         });
         if terminal {
             break;

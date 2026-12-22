@@ -49,6 +49,10 @@ pub struct TrajectoryRecord {
     pub progress: f32,
     pub feasible: bool,
     pub terminal: bool,
+    #[serde(default)]
+    pub domain_id: u8,
+    #[serde(default)]
+    pub rule_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +84,7 @@ fn write_split(
     seed_start: u64,
     seed_count: usize,
     max_steps: u16,
+    rebalance: bool,
     next_episode_id: &mut u64,
 ) -> Result<HarvestSplitSummary, String> {
     let tasks = TaskKind::all_tasks();
@@ -100,6 +105,14 @@ fn write_split(
                 }
             }
         }
+    }
+    if rebalance {
+        let extra: Vec<TrajectoryRecord> = records
+            .iter()
+            .filter(|r| (r.env == "crafter" && r.progress >= 0.45) || r.env == "zendo")
+            .cloned()
+            .collect();
+        records.extend(extra);
     }
 
     let path = dir.join(filename);
@@ -142,6 +155,13 @@ fn write_split(
 }
 
 pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
+    run_harvest_with_rebalance(opts, false)
+}
+
+pub fn run_harvest_with_rebalance(
+    opts: &HarvestOptions,
+    rebalance_milestones: bool,
+) -> Result<HarvestManifest, String> {
     if opts.train_seeds == 0 || opts.val_seeds == 0 || opts.cal_seeds == 0 {
         return Err("train_seeds, val_seeds, and cal_seeds must all be >= 1".to_string());
     }
@@ -159,6 +179,7 @@ pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
         train_start,
         opts.train_seeds,
         opts.max_steps,
+        rebalance_milestones,
         &mut ep_id,
     )?;
     let val = write_split(
@@ -167,6 +188,7 @@ pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
         val_start,
         opts.val_seeds,
         opts.max_steps,
+        false,
         &mut ep_id,
     )?;
     let d_cal = write_split(
@@ -175,6 +197,7 @@ pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
         cal_start,
         opts.cal_seeds,
         opts.max_steps,
+        false,
         &mut ep_id,
     )?;
 
@@ -194,7 +217,12 @@ pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
 }
 
 pub fn parse_harvest_args(args: &[String]) -> Result<HarvestOptions, String> {
+    parse_harvest_args_ext(args).map(|(opts, _)| opts)
+}
+
+pub fn parse_harvest_args_ext(args: &[String]) -> Result<(HarvestOptions, bool), String> {
     let mut opts = HarvestOptions::default();
+    let mut rebalance_milestones = false;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -228,9 +256,10 @@ pub fn parse_harvest_args(args: &[String]) -> Result<HarvestOptions, String> {
                 let v = next_val(&mut i)?;
                 opts.base_seed = v.parse().map_err(|_| format!("invalid --base-seed: {v}"))?;
             }
+            "--rebalance-milestones" => rebalance_milestones = true,
             other => return Err(format!("unknown flag for harvest: {other}")),
         }
         i += 1;
     }
-    Ok(opts)
+    Ok((opts, rebalance_milestones))
 }

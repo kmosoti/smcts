@@ -1,12 +1,9 @@
 use crate::config::{EPSILON_LEVELS, EnvKind, TaskKind};
-use crate::telemetry::{PilotRecord, read_jsonl};
-use rand::RngCore;
-use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::SeedableRng;
+use crate::stats::{aggregate_seed_clusters, apply_holm_bonferroni, cluster_bootstrap_with_p};
+pub use crate::stats::{load_records_from_dir, paired_bootstrap_ci, write_report_json};
+use crate::telemetry::PilotRecord;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_N_BOOT: usize = 2000;
 
@@ -40,6 +37,14 @@ pub struct HypothesisEvaluation {
     pub delta_ood_saved: Option<BootstrapCi>,
     pub delta_symbolic_cpu_ns: Option<BootstrapCi>,
     pub solve_rate: Option<f64>,
+    #[serde(default)]
+    pub n_clusters: usize,
+    #[serde(default)]
+    pub p_raw: f64,
+    #[serde(default)]
+    pub p_holm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,85 +54,12 @@ pub struct PilotReport {
     pub evaluations: Vec<HypothesisEvaluation>,
 }
 
-#[must_use]
-pub fn paired_bootstrap_ci(deltas: &[f64], n_boot: usize, seed: u64) -> BootstrapCi {
-    let n = deltas.len();
-    if n == 0 || n_boot == 0 {
-        return BootstrapCi {
-            n_pairs: n,
-            mean: 0.0,
-            ci_low: 0.0,
-            ci_high: 0.0,
-            status: HypothesisStatus::Inconclusive,
-        };
-    }
-
-    let mean = deltas.iter().sum::<f64>() / (n as f64);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut boot_means = Vec::with_capacity(n_boot);
-    for _ in 0..n_boot {
-        let mut sum = 0.0f64;
-        for _ in 0..n {
-            let idx = (rng.next_u64() as usize) % n;
-            sum += deltas[idx];
-        }
-        boot_means.push(sum / (n as f64));
-    }
-    boot_means.sort_by(f64::total_cmp);
-
-    let lo_idx = ((0.025 * (n_boot as f64)).floor() as usize).min(n_boot - 1);
-    let hi_idx = ((0.975 * (n_boot as f64)).ceil() as usize)
-        .saturating_sub(1)
-        .min(n_boot - 1);
-    let ci_low = boot_means[lo_idx];
-    let ci_high = boot_means[hi_idx];
-
-    let status = if ci_low > 0.0 {
-        HypothesisStatus::Supported
-    } else if ci_high < 0.0 {
-        HypothesisStatus::Falsified
-    } else {
-        HypothesisStatus::Inconclusive
-    };
-
-    BootstrapCi {
-        n_pairs: n,
-        mean,
-        ci_low,
-        ci_high,
-        status,
-    }
-}
-
-pub fn load_records_from_dir(dir: &Path) -> Result<Vec<PilotRecord>, String> {
-    if !dir.exists() {
-        return Err(format!("input directory does not exist: {}", dir.display()));
-    }
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
-        let p = entry.map_err(|e| e.to_string())?.path();
-        if p.is_file()
-            && p.extension().and_then(|s| s.to_str()) == Some("jsonl")
-            && p.file_name().and_then(|n| n.to_str()) != Some("events.jsonl")
-        {
-            paths.push(p);
-        }
-    }
-    paths.sort();
-    let mut records = Vec::new();
-    for p in paths {
-        records.extend(read_jsonl(&p)?);
-    }
-    Ok(records)
-}
-
 type PairKey = (String, String, u32, u64);
 
 fn is_long_horizon(env: &str, task: &str) -> bool {
-    let Some(ek) = EnvKind::parse(env) else {
-        return false;
-    };
-    TaskKind::parse(ek, task).is_some_and(TaskKind::is_long_horizon)
+    EnvKind::parse(env)
+        .and_then(|ek| TaskKind::parse(ek, task))
+        .is_some_and(TaskKind::is_long_horizon)
 }
 
 fn collect_pairs<'a>(
@@ -140,10 +72,9 @@ fn collect_pairs<'a>(
     let mut treat_map: BTreeMap<PairKey, &'a PilotRecord> = BTreeMap::new();
     let mut base_map: BTreeMap<PairKey, &'a PilotRecord> = BTreeMap::new();
     for rec in records {
-        if (rec.epsilon - eps).abs() > 1e-9 {
-            continue;
-        }
-        if long_horizon_only && !is_long_horizon(&rec.env, &rec.task) {
+        if (rec.epsilon - eps).abs() > 1e-9
+            || (long_horizon_only && !is_long_horizon(&rec.env, &rec.task))
+        {
             continue;
         }
         let key = (rec.env.clone(), rec.task.clone(), rec.budget, rec.seed);
@@ -181,12 +112,10 @@ fn eval_h0(records: &[PilotRecord]) -> HypothesisEvaluation {
     } else {
         HypothesisStatus::Falsified
     };
-    let ci = BootstrapCi {
-        n_pairs: total,
-        mean: rate,
-        ci_low: rate,
-        ci_high: rate,
-        status,
+    let p = if status == HypothesisStatus::Supported {
+        0.0
+    } else {
+        1.0
     };
     HypothesisEvaluation {
         hypothesis: "H0".to_string(),
@@ -194,12 +123,22 @@ fn eval_h0(records: &[PilotRecord]) -> HypothesisEvaluation {
         epsilon: 0.0,
         primary_metric: "solve_rate".to_string(),
         status,
-        primary_ci: ci,
+        primary_ci: BootstrapCi {
+            n_pairs: total,
+            mean: rate,
+            ci_low: rate,
+            ci_high: rate,
+            status,
+        },
         delta_solve: None,
         delta_eval_saved: None,
         delta_ood_saved: None,
         delta_symbolic_cpu_ns: None,
         solve_rate: Some(rate),
+        n_clusters: total,
+        p_raw: p,
+        p_holm: p,
+        alias_of: None,
     }
 }
 
@@ -212,32 +151,28 @@ fn eval_pair(
     n_boot: usize,
     seed: u64,
 ) -> HypothesisEvaluation {
-    let long_only = hypothesis == "H1";
-    let pairs = collect_pairs(records, eps, treatment, baseline, long_only);
-    let d_solve: Vec<f64> = pairs
-        .iter()
-        .map(|(t, b)| f64::from(u8::from(t.solved)) - f64::from(u8::from(b.solved)))
-        .collect();
-    let d_eval_saved: Vec<f64> = pairs
-        .iter()
-        .map(|(t, b)| (b.predictor_step_evals as f64) - (t.predictor_step_evals as f64))
-        .collect();
-    let d_ood_saved: Vec<f64> = pairs
-        .iter()
-        .map(|(t, b)| (b.ood_events as f64) - (t.ood_events as f64))
-        .collect();
-    let d_cpu_ns: Vec<f64> = pairs
-        .iter()
-        .map(|(t, b)| (t.symbolic_cpu_ns as f64) - (b.symbolic_cpu_ns as f64))
-        .collect();
+    let pairs = collect_pairs(records, eps, treatment, baseline, hypothesis == "H1");
+    let raw_n = pairs.len();
+    let cs_solve = aggregate_seed_clusters(&pairs, |t, b| {
+        f64::from(u8::from(t.solved)) - f64::from(u8::from(b.solved))
+    });
+    let cs_eval = aggregate_seed_clusters(&pairs, |t, b| {
+        (b.predictor_step_evals as f64) - (t.predictor_step_evals as f64)
+    });
+    let cs_ood =
+        aggregate_seed_clusters(&pairs, |t, b| (b.ood_events as f64) - (t.ood_events as f64));
+    let cs_cpu = aggregate_seed_clusters(&pairs, |t, b| {
+        (t.symbolic_cpu_ns as f64) - (b.symbolic_cpu_ns as f64)
+    });
+    let n_clusters = cs_solve.len();
 
-    let solve_ci = paired_bootstrap_ci(&d_solve, n_boot, seed ^ 0x101);
-    let eval_ci = paired_bootstrap_ci(&d_eval_saved, n_boot, seed ^ 0x202);
-    let ood_ci = paired_bootstrap_ci(&d_ood_saved, n_boot, seed ^ 0x303);
-    let cpu_ci = paired_bootstrap_ci(&d_cpu_ns, n_boot, seed ^ 0x404);
+    let (solve_ci, p_solve) = cluster_bootstrap_with_p(&cs_solve, raw_n, n_boot, seed ^ 0x101);
+    let (eval_ci, _) = cluster_bootstrap_with_p(&cs_eval, raw_n, n_boot, seed ^ 0x202);
+    let (ood_ci, p_ood) = cluster_bootstrap_with_p(&cs_ood, raw_n, n_boot, seed ^ 0x303);
+    let (cpu_ci, _) = cluster_bootstrap_with_p(&cs_cpu, raw_n, n_boot, seed ^ 0x404);
 
-    let (primary_metric, primary_ci) = match hypothesis {
-        "H4" => ("delta_ood_saved", ood_ci),
+    let (primary_metric, primary_ci, p_raw) = match hypothesis {
+        "H4" => ("delta_ood_saved", ood_ci, p_ood),
         "H2" => {
             let mean_base = if pairs.is_empty() {
                 1.0
@@ -246,21 +181,20 @@ fn eval_pair(
                     .iter()
                     .map(|(_, b)| b.predictor_step_evals as f64)
                     .sum::<f64>()
-                    / (pairs.len() as f64))
+                    / (raw_n as f64))
                     .max(1.0)
             };
-            let composite: Vec<f64> = d_solve
-                .iter()
-                .zip(d_eval_saved.iter())
-                .map(|(&ds, &de)| ds + de / mean_base)
-                .collect();
-            (
-                "composite_solve_and_eval_saved",
-                paired_bootstrap_ci(&composite, n_boot, seed ^ 0x505),
-            )
+            let comp = aggregate_seed_clusters(&pairs, |t, b| {
+                let ds = f64::from(u8::from(t.solved)) - f64::from(u8::from(b.solved));
+                let de = (b.predictor_step_evals as f64) - (t.predictor_step_evals as f64);
+                ds + de / mean_base
+            });
+            let (ci, p) = cluster_bootstrap_with_p(&comp, raw_n, n_boot, seed ^ 0x505);
+            ("composite_solve_and_eval_saved", ci, p)
         }
-        _ => ("delta_solve", solve_ci),
+        _ => ("delta_solve", solve_ci, p_solve),
     };
+    let alias_of = matches!(treatment, "C2" | "D2").then(|| "A3 (C2==D2==A3)".to_string());
 
     HypothesisEvaluation {
         hypothesis: hypothesis.to_string(),
@@ -271,13 +205,17 @@ fn eval_pair(
         primary_ci,
         delta_solve: Some(solve_ci),
         delta_eval_saved: Some(eval_ci),
-        delta_ood_saved: if hypothesis == "H4" {
+        delta_ood_saved: if matches!(hypothesis, "H4" | "H4-pareto") {
             Some(ood_ci)
         } else {
             None
         },
         delta_symbolic_cpu_ns: Some(cpu_ci),
         solve_rate: None,
+        n_clusters,
+        p_raw,
+        p_holm: p_raw,
+        alias_of,
     }
 }
 
@@ -301,20 +239,31 @@ pub fn generate_report(records: &[PilotRecord], n_boot: usize, seed: u64) -> Pil
             evaluations.push(eval_pair(hyp, tr, bl, eps, records, n_boot, s));
         }
     }
+    let present: BTreeSet<&str> = records.iter().map(|r| r.config.as_str()).collect();
+    let phase1a_specs = [
+        ("H4-pareto", "D2_ANNEALED", "D1"),
+        ("H4-pareto", "D2_ANNEALED", "D2"),
+        ("N1", "A3", "RANDOM"),
+        ("N1", "A3", "UNTRAINED"),
+        ("N1", "A3", "NO_ENERGY"),
+        ("N1", "A3", "ORACLE"),
+        ("N1", "D2_ANNEALED", "RANDOM"),
+        ("N1", "D2_ANNEALED", "ORACLE"),
+    ];
+    for (idx, &(hyp, tr, bl)) in phase1a_specs.iter().enumerate() {
+        if present.contains(tr) && present.contains(bl) {
+            let s = seed ^ 0xA1A0_0000 ^ ((idx as u64).wrapping_mul(0x94d0_49bb));
+            evaluations.push(eval_pair(hyp, tr, bl, 0.0, records, n_boot, s));
+        }
+    }
+    let raw_ps: Vec<f64> = evaluations.iter().skip(1).map(|e| e.p_raw).collect();
+    let adj_ps = apply_holm_bonferroni(&raw_ps);
+    for (ev, adj) in evaluations.iter_mut().skip(1).zip(adj_ps) {
+        ev.p_holm = adj;
+    }
     PilotReport {
         total_records: records.len(),
         n_boot,
         evaluations,
     }
-}
-
-pub fn write_report_json(path: &Path, report: &PilotReport) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-    }
-    let json =
-        serde_json::to_string_pretty(report).map_err(|e| format!("serialize report: {e}"))?;
-    fs::write(path, format!("{json}\n")).map_err(|e| format!("write {}: {e}", path.display()))
 }

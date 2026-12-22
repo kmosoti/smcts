@@ -283,3 +283,51 @@ pub struct RunSpec {
     pub budget: u32,
     pub seed: u64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlMode {
+    #[default]
+    Neural,
+    Random,
+    Untrained,
+    NoEnergy,
+    Oracle,
+}
+
+impl ControlMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Neural => "neural",
+            Self::Random => "RANDOM",
+            Self::Untrained => "UNTRAINED",
+            Self::NoEnergy => "NO_ENERGY",
+            Self::Oracle => "ORACLE",
+        }
+    }
+
+    #[must_use]
+    pub const fn allow_oracle_fallback(self) -> bool {
+        matches!(self, Self::Oracle)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetAnchorMode {
+    #[default]
+    Subgoal,
+    Current,
+}
+
+impl TargetAnchorMode {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "subgoal" | "target" => Some(Self::Subgoal),
+            "current" | "self" => Some(Self::Current),
+            _ => None,
+        }
+    }
+}

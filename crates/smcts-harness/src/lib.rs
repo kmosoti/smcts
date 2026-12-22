@@ -9,21 +9,27 @@ pub mod features;
 pub mod harvest;
 pub mod harvest_env;
 pub mod live_emitter;
+pub mod neural_backend;
 pub mod neural_cli;
+pub mod neural_cli_args;
 pub mod neural_crafter;
 pub mod neural_eval;
+pub mod neural_train_cli;
 pub mod neural_zendo;
 pub mod pilot;
 pub mod pilot_live;
+pub mod refute_loop;
 pub mod report;
 pub mod schemas;
 pub mod sha256;
 pub mod spindle;
 pub mod spindle_wire;
+pub mod stats;
 pub mod telemetry;
 pub mod watch_http;
 pub mod watch_server;
 pub mod watch_spindle;
+pub mod zendo_policy;
 pub mod zendo_runner;
 
 pub use a2ui::{

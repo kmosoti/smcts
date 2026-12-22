@@ -1,5 +1,5 @@
 use smcts_harness::config::{AblationConfig, EnvKind, RunSpec, TaskKind};
-use smcts_harness::harvest::{parse_harvest_args, run_harvest};
+use smcts_harness::harvest::{parse_harvest_args_ext, run_harvest_with_rebalance};
 use smcts_harness::neural_cli::{cmd_neural_pilot, cmd_train_jepa};
 use smcts_harness::pilot::{PilotOptions, run_pilot_with_options, run_single_with_spindle};
 use smcts_harness::report::{
@@ -252,8 +252,8 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_harvest(args: &[String]) -> Result<(), String> {
-    let opts = parse_harvest_args(args)?;
-    let manifest = run_harvest(&opts)?;
+    let (opts, rebalance) = parse_harvest_args_ext(args)?;
+    let manifest = run_harvest_with_rebalance(&opts, rebalance)?;
     let out = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
     println!("{out}");
     Ok(())
