@@ -250,14 +250,13 @@ fn verify_git_shas_exist(root: &Path, current: &str) -> Result<(), String> {
             continue;
         }
         let out = Command::new("git")
-            .args(["cat-file", "-t", git_sha])
+            .args(["merge-base", "--is-ancestor", git_sha, "HEAD"])
             .current_dir(root)
             .output()
-            .map_err(|e| format!("git cat-file -t {git_sha}: {e}"))?;
-        let kind = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() || kind.trim() != "commit" {
+            .map_err(|e| format!("git merge-base {git_sha}: {e}"))?;
+        if !out.status.success() {
             return Err(format!(
-                "{LEDGER_REL}:{lineno}: git_sha `{git_sha}` for `{run_id}` is not a reachable commit object"
+                "{LEDGER_REL}:{lineno}: git_sha `{git_sha}` for `{run_id}` is not reachable from HEAD"
             ));
         }
     }
