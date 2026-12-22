@@ -178,17 +178,28 @@ pub fn fit_pca_projector(
     let mut rows = vec![[0.0f32; NEURAL_LATENT_DIM]; LATENT_DIM];
     let mut h = splitmix64(seed ^ 0x9CA0_2424_5162_E601);
     for comp in 0..LATENT_DIM {
-        let mut v = [0.0f64; NEURAL_LATENT_DIM];
-        for slot in &mut v {
+        let mut seed_v = [0.0f64; NEURAL_LATENT_DIM];
+        for slot in &mut seed_v {
             h = splitmix64(h);
             *slot = (f64::from((h >> 40) as u32) / 8_388_608.0) - 1.0;
         }
-        orthogonalize_and_norm(&mut v, &rows[..comp]);
+        orthogonalize_and_norm(&mut seed_v, &rows[..comp]);
+        let mut v = seed_v;
         for _ in 0..20 {
             let mut nxt = [0.0f64; NEURAL_LATENT_DIM];
             for i in 0..NEURAL_LATENT_DIM {
                 let row = &cov[i * NEURAL_LATENT_DIM..(i + 1) * NEURAL_LATENT_DIM];
                 nxt[i] = row.iter().zip(v.iter()).map(|(&a, &b)| a * b).sum();
+            }
+            // Two-pass Gram-Schmidt (DGKS) + nullspace fallback for rank-deficient inputs.
+            orthogonalize_only(&mut nxt, &rows[..comp]);
+            let norm = nxt.iter().map(|&x| x * x).sum::<f64>().sqrt();
+            if norm < 1e-8 {
+                v = seed_v;
+                break;
+            }
+            for dst in &mut nxt {
+                *dst /= norm;
             }
             orthogonalize_and_norm(&mut nxt, &rows[..comp]);
             v = nxt;
@@ -215,20 +226,26 @@ pub fn fit_pca_projector(
     bounds_from_rows(&rows, latents)
 }
 
+fn orthogonalize_only(v: &mut [f64; NEURAL_LATENT_DIM], prev_rows: &[[f32; NEURAL_LATENT_DIM]]) {
+    for _pass in 0..2 {
+        for prev in prev_rows {
+            let dot: f64 = v
+                .iter()
+                .zip(prev.iter())
+                .map(|(&a, &b)| a * f64::from(b))
+                .sum();
+            for (dst, &p) in v.iter_mut().zip(prev.iter()) {
+                *dst -= dot * f64::from(p);
+            }
+        }
+    }
+}
+
 fn orthogonalize_and_norm(
     v: &mut [f64; NEURAL_LATENT_DIM],
     prev_rows: &[[f32; NEURAL_LATENT_DIM]],
 ) {
-    for prev in prev_rows {
-        let dot: f64 = v
-            .iter()
-            .zip(prev.iter())
-            .map(|(&a, &b)| a * f64::from(b))
-            .sum();
-        for (dst, &p) in v.iter_mut().zip(prev.iter()) {
-            *dst -= dot * f64::from(p);
-        }
-    }
+    orthogonalize_only(v, prev_rows);
     let norm = v.iter().map(|&x| x * x).sum::<f64>().sqrt().max(1e-12);
     for dst in v.iter_mut() {
         *dst /= norm;
