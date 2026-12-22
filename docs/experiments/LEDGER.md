@@ -35,24 +35,26 @@ This ledger is the append-only scientific record for `smcts`, pairing the GitHub
 
 ## Preregistered Hypothesis Ledger
 
+> **Phase 1-A audit status:** All Phase 1 neural hypothesis verdicts from `EXP-2026-12-22-005` are **withdrawn pending unconfounded Phase 1-A reruns (`N1`–`N6`)**; see [`phase1-neural-summary.md`](phase1-neural-summary.md) and [`hypotheses.md`](hypotheses.md).
+
 | ID | Description | Latest Evidence (`run_id`) | Status | Quantitative Summary (`B = 256` / All Rungs) |
 |---|---|---|---|---|
-| `H0` | `A3` baseline sanity (`eps = 0`) | `EXP-2026-12-21-001` | `supported` | `48/48` (`1.0000`) on Phase 0 surrogate (`0.6875` on `0.66M` Phase 1 neural JEPA) |
-| `H1` / `H1-neural` | `R+` subgoal clamping vs flat CEM (`B0`) | `EXP-2026-12-22-005` | `supported` | Surrogate `+84.3 pp`; Neural **`+68.75 pp`** (`[+56.25, +81.25]`), `-60.2%` GPU evals |
-| `H2` / `H2-neural` | `R^pi` 1-UIP + ChronoBT + PhaseSave (`A3` vs `A1`/`A2`) | `EXP-2026-12-22-005` | `supported` | Neural `A3` saves **`2,434.7`** evals vs `A1` (`-27.0%`) and **`2,221.0`** vs `A2` (`-25.2%`) |
-| `H3` / `H3-entangled` | Two-tiered `R-` + Hysteresis CEGAR (`C2` vs `C1`) | `EXP-2026-12-22-005` | `inconclusive` | Solve diff `0.00 pp`, evals `+1,486`; hysteresis cured eager core bloat (`+0.50` vs `+70%`) and OOD spike (`51.38` vs `51.38`) |
-| `H4` | Grounded SIGReg + conformal padding (`D2` vs `D1`) | `EXP-2026-12-22-005` | `supported` | Neural `D2` cuts OOD **`-91.31/ep`** (`-64.0%`, `[-127.6, -57.8]`) and raises solve `+6.25 pp` |
-| `H4-pareto` | Budget-annealed conformal + local prior blend (`D2_ANNEALED`) | `EXP-2026-12-22-005` | `inconclusive` (directional win) | **`72.92%`** solve (`+10.42 pp` vs `D1`, `+4.17 pp` vs `D2`; `SurvivalHazard` `67%` vs `33%`) at identical `51.38` OOD; needs `n >= 24` seeds for narrow `D2_ANNEALED - D2` CI |
-| `G11` | Real sealed `D_cal` split-conformal quantile | `EXP-2026-12-22-003` | `passed` | `d_cal_quantile = 0.5823` across `12,477` sealed held-out transitions |
+| `H0` | `A3` baseline sanity (`eps = 0`) | `EXP-2026-12-21-001` / `-005` | `supported` (Phase 0) / **`falsified` (Phase 1)** | `48/48` (`1.0000`) on Phase 0 surrogate; `33/48` (`0.6875`) on `0.66M` Phase 1 neural JEPA |
+| `H1` / `H1-neural` | `R+` subgoal clamping vs flat CEM (`B0`) | `EXP-2026-12-22-005` | Phase 1 verdict **withdrawn** (rerun `N1`) | Surrogate `+84.3 pp`; raw confounded Phase 1 `+68.75 pp` (`[+56.25, +81.25]`), `-60.2%` GPU evals |
+| `H2` / `H2-neural` | `R^pi` 1-UIP + ChronoBT + PhaseSave (`A3` vs `A1`/`A2`) | `EXP-2026-12-22-005` | Phase 1 verdict **withdrawn** (rerun `N1`) | Raw confounded Phase 1 `A3` `-2,434.7` evals vs `A1`, `-2,221.0` vs `A2` (used synthetic CEM multipliers) |
+| `H3` / `H3-entangled` | Two-tiered `R-` + Hysteresis CEGAR (`C2` vs `C1`) | `EXP-2026-12-22-005` | Phase 1 verdict **withdrawn** (`C2 == A3`) | Raw solve diff `0.00 pp`, evals `+1,486`; `C1` is `cegar_d_max = 0` with `TwoTiered` `R-` |
+| `H4` | Grounded SIGReg + conformal padding (`D2` vs `D1`) | `EXP-2026-12-22-005` | Phase 1 verdict **withdrawn** (`D2 == A3`) | Raw confounded `D2` vs `D1` used asymmetric `p99` vs `p95` norm caps and double conformal padding |
+| `H4-pareto` | Budget-annealed conformal + local prior blend (`D2_ANNEALED`) | `EXP-2026-12-22-005` | Phase 1 verdict **withdrawn** (rerun `N1`/`N4`) | Stripped from Phase 1 `generate_report`; raw `72.92%` solve at `51.38` OOD pending unconfounded rerun |
+| `G11` | Real sealed `D_cal` split-conformal quantile | `EXP-2026-12-22-003` | `passed` (2D L2/L_inf audit pending `N3`) | `d_cal_quantile = 0.5823` (L2, previously applied axis-wise as L_inf) across `12,477` transitions |
 | `G12` | Real SIGReg isotropic Gaussian manifold geometry | `EXP-2026-12-22-003` | `passed` (with tail finding) | `mean_norm = 7.764` (target `7.97`), `EP = 0.00773`, heavy tail `p99 = 40.27` (`EM-005`) |
 
 ## Emergence & Anomaly Log
 
 | ID | Discovered In | Phenomenon | Quantitative Evidence | Architectural Follow-Up |
 |---|---|---|---|---|
-| `EM-001` | `EXP-2026-12-21-001` | `A2` Non-Chrono Compute Inversion | At `eps=0.10`, `A2` burned `1,334` evals (`+37%` worse than `B1`); `A3` ChronoBT+PhaseSave flipped to `831` (`-37.7%`) | Confirmed on real neural JEPA in `EXP-2026-12-22-005` (`A3` `-25.2%` vs `A2`) |
-| `EM-002` | `EXP-2026-12-21-001` | `H4` Safety-vs-Completability Pareto Frontier | Fixed conformal `D2` dropped `IronPickaxe` solve rate (`55.6% -> 40.3%`) while cutting OOD `3.9×` | Addressed via `ConformalSchedule::budget_annealed` + `blend_prior_anchor` (`PR #36`), lifting `D2_ANNEALED` to `72.92%` in `EXP-2026-12-22-005` |
-| `EM-003` | `EXP-2026-12-21-001` | `H3` Eager CEGAR Fragmentation | Splitting on `1` pos + `1` neg witness doubled `R-_core` (`3.95 -> 6.73`) and spiked OOD (`0.33 -> 1.50`) | Addressed via `CegarPolicy::phase1_hysteresis()` (`PR #36`); eliminated core bloat & OOD spike in `EXP-2026-12-22-005` |
-| `EM-004` | `EXP-2026-12-21-001` | Symbolic-to-Neural Cost Asymmetry | Symbolic engine took `0.23 ms`/ep (`Crafter`), `0.03 ms`/ep (`Zendo`) | Confirmed on `g15-01` GPU (`0.166 ms` symbolic vs `73.3 ms` CUDA neural = **`440×`** ratio) |
-| `EM-005` | `EXP-2026-12-22-003` | Heavy Radial Tail Under 1D Epps-Pulley SIGReg | `mean_norm = 7.764` and `EP = 0.00773`, yet `std_norm = 6.14`, `p95 = 18.77`, `p99 = 40.27` | **Phase 2 requirement:** Add explicit radial chi-squared / norm-tail penalty to SIGReg |
-| `EM-006` | `EXP-2026-12-22-003` & `-005` | Global Scalar Conformal Margin Inflation | Sealed `d_cal_quantile = 0.5823` in `[0, 1]^24` (`~10×` wider than surrogate) pinched fixed `D2` on long chains | **Phase 2 requirement:** Mondrian (per-cluster/stage) conformal calibration + calibrated feasibility head |
+| `EM-001` | `EXP-2026-12-21-001` | `A2` Non-Chrono Compute Inversion | At `eps=0.10`, `A2` burned `1,334` evals (`+37%` worse than `B1`); `A3` ChronoBT+PhaseSave flipped to `831` (`-37.7%`) | Phase 1 neural confirmation **withdrawn** pending unconfounded `N1` rerun (CEM multipliers removed) |
+| `EM-002` | `EXP-2026-12-21-001` | `H4` Safety-vs-Completability Pareto Frontier | Fixed conformal `D2` dropped `IronPickaxe` solve rate (`55.6% -> 40.3%`) while cutting OOD `3.9×` | Phase 1 `D2_ANNEALED` lift **withdrawn** pending unconfounded `N1`/`N4` rerun (`p99` unified, single pad) |
+| `EM-003` | `EXP-2026-12-21-001` | `H3` Eager CEGAR Fragmentation | Splitting on `1` pos + `1` neg witness doubled `R-_core` (`3.95 -> 6.73`) and spiked OOD (`0.33 -> 1.50`) | Hysteresis implemented; Phase 1 confirmation **withdrawn** pending unconfounded rerun (`SpuriousSplit` fixed) |
+| `EM-004` | `EXP-2026-12-21-001` | Symbolic-to-Neural Cost Asymmetry | Symbolic engine took `0.23 ms`/ep (`Crafter`), `0.03 ms`/ep (`Zendo`) | Hardware latency measurement (`0.166 ms` symbolic vs `73.3 ms` CUDA neural = **`440×`** ratio) |
+| `EM-005` | `EXP-2026-12-22-003` | Heavy Radial Tail Under 1D Epps-Pulley SIGReg | `mean_norm = 7.764` and `EP = 0.00773`, yet `std_norm = 6.14`, `p95 = 18.77`, `p99 = 40.27` | **Phase 1-A (`N3`):** radial chi-squared / norm-tail penalty added to SIGReg trainer |
+| `EM-006` | `EXP-2026-12-22-003` & `-005` | Global Scalar Conformal Margin Inflation | Sealed `d_cal_quantile = 0.5823` in `[0, 1]^24` (L2 misapplied axis-wise as L_inf) | **Phase 1-A (`N3`):** separate `d_cal_linf_quantile` + single-padded box checks; Mondrian in Phase 2 |
