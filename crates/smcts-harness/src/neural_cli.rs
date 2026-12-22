@@ -241,7 +241,8 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
 
     let summary = serde_json::json!({
         "backend": backend.name(),
-        "core_mode": p.core_mode.as_str(),
+        "core_mode": if ckpt.core_mode.is_empty() { "isolated" } else { &ckpt.core_mode },
+        "requested_core_mode": p.core_mode.as_str(),
         "unconfounded": true,
         "records": all_recs.len(),
         "completed_episodes": completed,

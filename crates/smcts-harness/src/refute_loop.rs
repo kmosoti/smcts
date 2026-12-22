@@ -167,15 +167,28 @@ pub fn handle_refutation_at_step(
                 right,
                 ..
             } => {
-                let _ = sync_cell_lit(core, left.id);
+                let l_lit = sync_cell_lit(core, left.id);
                 let r_lit = sync_cell_lit(core, right.id);
                 let mut arena_copy = core.arena().clone();
                 let _ = registry.apply_split(parent, left, right, &mut arena_copy);
+                let left_has_pos = wits.iter().any(|(w, ok)| *ok && left.contains(w));
+                let left_has_neg = wits.iter().any(|(w, ok)| !*ok && left.contains(w));
+                let right_has_pos = wits.iter().any(|(w, ok)| *ok && right.contains(w));
+                let right_has_neg = wits.iter().any(|(w, ok)| !*ok && right.contains(w));
+                // Only ban a child as proved infeasible when it has negative witness(es)
+                // and zero positive/feasible witnesses; never unconditionally ban `right`.
+                let refutation_lits = if right_has_neg && !right_has_pos {
+                    Some(vec![r_lit.negate()])
+                } else if left_has_neg && !left_has_pos {
+                    Some(vec![l_lit.negate()])
+                } else {
+                    None
+                };
                 let _ = core.step(Observation::RefinedCells {
                     parent_cell: parent,
                     child_cells: vec![left.id, right.id],
                     resolved: true,
-                    refutation_lits: Some(vec![r_lit.negate()]),
+                    refutation_lits,
                     exactness: Exactness::Proved,
                 });
             }

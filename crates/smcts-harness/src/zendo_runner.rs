@@ -82,6 +82,7 @@ pub fn run_zendo_ladder_live(
     let mut total_iters = 0u32;
     let mut failed_attempts = 0u32;
     let mut pending_mid_lit: Option<Lit> = None;
+    let mut last_encoded_stage: Option<Stage> = None;
 
     for (rung_idx, &rung_budget) in ladder.iter().enumerate() {
         if rung_idx > 0 {
@@ -179,22 +180,24 @@ pub fn run_zendo_ladder_live(
                 &[family as u8],
                 &bp_bytes,
             );
-            let seg_fluents = if total_iters == 1 {
-                fluents.clone()
-            } else {
-                Vec::new()
-            };
-            let seg_actions = if total_iters == 1 {
-                schemas.clone()
-            } else {
-                Vec::new()
-            };
+            let need_frame = last_encoded_stage.is_none_or(|prev| st.0 > prev.0);
+            if need_frame {
+                last_encoded_stage = Some(st);
+            }
             let next_dir = core
                 .step(Observation::CandidateProposed {
                     actions: action_ids.clone(),
                     cells: vec![q_cell.id],
-                    segment_fluents: seg_fluents,
-                    segment_actions: seg_actions,
+                    segment_fluents: if need_frame {
+                        fluents.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    segment_actions: if need_frame {
+                        schemas.clone()
+                    } else {
+                        Vec::new()
+                    },
                     goal_lits: vec![Lit::pos(goal_var)],
                     phase_key: pkey,
                 })

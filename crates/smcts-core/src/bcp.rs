@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 
 use crate::provenance::{PredicateArena, ProvenanceDag, Reason};
 use crate::registers::{NegativeCache, NegativeCore, PositiveTrail, TrailEntry};
-use crate::types::{Clause, ClauseId, CoreError, DecisionLevel, Exactness, Lit};
+use crate::types::{Clause, ClauseId, CoreError, DecisionLevel, Lit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropagateStatus {
@@ -80,11 +80,12 @@ pub fn propagate_bcp(
     clauses: &ClauseView<'_>,
 ) -> Result<PropagateStatus, CoreError> {
     loop {
-        let mut unit_to_push: Option<(Lit, DecisionLevel, ClauseId, Exactness)> = None;
+        let mut pushed_any = false;
         let mut conflict_id: Option<ClauseId> = None;
+        let mut err: Option<CoreError> = None;
 
         clauses.for_each(|cid, clause| {
-            if conflict_id.is_some() {
+            if conflict_id.is_some() || err.is_some() {
                 return;
             }
             let mut any_true = false;
@@ -111,6 +112,9 @@ pub fn propagate_bcp(
                         unassigned_count += 1;
                         if unassigned_count == 1 {
                             unassigned = Some(lit);
+                        } else {
+                            // Two+ unassigned literals: neither conflict nor unit.
+                            break;
                         }
                     }
                 }
@@ -122,28 +126,35 @@ pub fn propagate_bcp(
             if unassigned_count == 0 {
                 conflict_id = Some(cid);
             } else if unassigned_count == 1
-                && unit_to_push.is_none()
                 && let Some(u) = unassigned
             {
-                unit_to_push = Some((u, max_lvl, cid, exact));
+                if let Err(e) = provenance.verify_registered_lit(arena, u) {
+                    err = Some(e);
+                    return;
+                }
+                let pos = trail.len();
+                let reason = Reason::Propagated(cid);
+                trail.push(TrailEntry {
+                    lit: u,
+                    level: max_lvl,
+                    implied_level: max_lvl,
+                    reason,
+                });
+                if let Err(e) = provenance.assign(u, max_lvl, pos, reason, exact) {
+                    err = Some(e);
+                    return;
+                }
+                pushed_any = true;
             }
         });
 
+        if let Some(e) = err {
+            return Err(e);
+        }
         if let Some(cid) = conflict_id {
             return Ok(PropagateStatus::Conflict(cid));
         }
-        if let Some((u, lvl, cid, exact)) = unit_to_push {
-            provenance.verify_registered_lit(arena, u)?;
-            let pos = trail.len();
-            let reason = Reason::Propagated(cid);
-            trail.push(TrailEntry {
-                lit: u,
-                level: lvl,
-                implied_level: lvl,
-                reason,
-            });
-            provenance.assign(u, lvl, pos, reason, exact)?;
-        } else {
+        if !pushed_any {
             return Ok(PropagateStatus::Consistent);
         }
     }
