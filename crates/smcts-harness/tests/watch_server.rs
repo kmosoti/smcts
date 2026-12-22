@@ -1,6 +1,12 @@
-use smcts_harness::a2ui::{A2UI_VERSION, A2uiFrame, bootstrap_frame};
-use smcts_harness::live_emitter::LiveEmitter;
-use smcts_harness::watch_server::{EMBEDDED_INDEX_HTML, WatchConfig, start_watch_server};
+use smcts_harness::a2ui::{A2UI_VERSION, A2uiFrame, EnvironmentModel, bootstrap_frame};
+use smcts_harness::config::{AblationConfig, RunSpec, TaskKind};
+use smcts_harness::live_emitter::{LiveEmitter, LiveEventLine};
+use smcts_harness::pilot::{PilotOptions, run_pilot_with_options};
+use smcts_harness::watch_server::{
+    EMBEDDED_INDEX_HTML, LiveEpisodeArgs, WatchConfig, start_watch_server,
+};
+use smcts_jepa::EpsilonLevel;
+use smcts_verifier::ZendoRuleFamily;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -217,6 +223,102 @@ fn watch_server_serves_http_and_streams_30fps_sse_surface_updates() {
         "30 FPS watcher took {:?} (> 250ms)",
         elapsed
     );
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pilot_with_live_dir_preserves_last_episode_surface_and_final_progress() {
+    let dir = temp_dir("pilot_surface");
+    let (out_dir, live_dir) = (dir.join("out"), dir.join("live"));
+    let opts = PilotOptions {
+        out_dir,
+        seeds: 1,
+        max_budget: 64,
+    };
+    run_pilot_with_options(&opts, Some(&live_dir), false, None).expect("pilot live_dir");
+
+    let raw = fs::read_to_string(live_dir.join("surface.json")).expect("surface.json");
+    let frame: A2uiFrame = serde_json::from_str(&raw).expect("parse surface.json");
+    assert_eq!(frame.version, A2UI_VERSION);
+    assert!(frame.seq >= 1);
+    let ps = &frame.data_model.pilot_stream;
+    assert!(ps.total_runs > 0 && ps.completed_runs == ps.total_runs);
+
+    match &frame.data_model.environment {
+        EnvironmentModel::Crafter { task, .. } => {
+            assert_ne!(task, "Waiting");
+            assert_eq!(frame.components[0].kind, "Grid2D");
+        }
+        EnvironmentModel::Zendo { family, koans, .. } => {
+            assert!(!family.is_empty() && !koans.is_empty());
+            assert_eq!(frame.components[0].kind, "ZendoBoard");
+        }
+    }
+    let st = &frame.data_model.symbolic_strata;
+    assert!(st.stage > 0 || st.r_plus_depth > 0 || st.r_core_count > 0 || st.r_cache_count > 0);
+    let cl = &frame.data_model.continuous_latent;
+    assert!(cl.z_norm > 0.0 || cl.energy_norm > 0.0 || !cl.cem_samples_2d.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watch_server_live_episode_appends_episode_complete_with_monotonic_seq() {
+    let dir = temp_dir("watch_live_ep");
+    let spec = RunSpec {
+        task: TaskKind::Zendo(ZendoRuleFamily::SingleFeature),
+        config: AblationConfig::A3,
+        epsilon: EpsilonLevel::Zero,
+        budget: 64,
+        seed: 0,
+    };
+    let live_episode = Some(LiveEpisodeArgs {
+        spec,
+        step_delay_ms: 1,
+    });
+    let cfg = WatchConfig {
+        watch_path: dir.clone(),
+        port: 0,
+        fps: 30,
+        live_episode,
+    };
+    let mut handle = start_watch_server(cfg).expect("start watch server");
+
+    let events_path = dir.join("events.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut events = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(raw) = fs::read_to_string(&events_path) {
+            let parsed: Vec<LiveEventLine> = raw
+                .lines()
+                .filter_map(|l| serde_json::from_str(l.trim()).ok())
+                .collect();
+            if parsed.iter().any(|e| e.kind == "episode_complete") {
+                events = parsed;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(events.len() >= 2 && events.iter().any(|e| e.kind == "episode_complete"));
+    for (idx, ev) in events.iter().enumerate() {
+        assert_eq!(ev.seq, (idx + 1) as u64);
+    }
+    let done = events.last().expect("last event");
+    assert_eq!(done.kind, "episode_complete");
+    assert!(done.payload["duration_ns"].as_u64().is_some());
+    assert_eq!(done.payload["env"], "zendo");
+    assert_eq!(done.payload["task"], "SingleFeature");
+    assert_eq!(done.payload["config"], "A3");
+
+    let raw_surf = fs::read_to_string(dir.join("surface.json")).expect("surface.json");
+    let frame: A2uiFrame = serde_json::from_str(&raw_surf).expect("parse surface.json");
+    assert_eq!(frame.components[0].kind, "ZendoBoard");
+    assert!(matches!(
+        frame.data_model.environment,
+        EnvironmentModel::Zendo { .. }
+    ));
 
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
