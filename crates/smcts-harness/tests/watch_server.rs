@@ -39,10 +39,16 @@ fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, String, String) {
 #[test]
 fn embedded_html_follows_mwg_color_scheme_and_zero_cdn_rules() {
     assert!(EMBEDDED_INDEX_HTML.contains("<meta name=\"color-scheme\" content=\"light dark\">"));
+    assert!(EMBEDDED_INDEX_HTML.contains("<link rel=\"icon\" href=\"data:,\">"));
     assert!(EMBEDDED_INDEX_HTML.contains("light-dark("));
     assert!(EMBEDDED_INDEX_HTML.contains("100dvh"));
     assert!(EMBEDDED_INDEX_HTML.contains("content-visibility: auto"));
     assert!(EMBEDDED_INDEX_HTML.contains("scrollWidth"));
+    assert!(EMBEDDED_INDEX_HTML.contains(".theme-toggle"));
+    assert!(EMBEDDED_INDEX_HTML.contains("min-height: 44px"));
+    assert!(EMBEDDED_INDEX_HTML.contains("min-width: 44px"));
+    assert!(EMBEDDED_INDEX_HTML.contains("html[data-theme=\"dark\"]"));
+    assert!(EMBEDDED_INDEX_HTML.contains("html[data-theme=\"warm-light\"]"));
     assert!(EMBEDDED_INDEX_HTML.contains("/api/events"));
     assert!(EMBEDDED_INDEX_HTML.contains("a2ui"));
     assert!(!EMBEDDED_INDEX_HTML.contains("https://"));
@@ -130,6 +136,12 @@ fn watch_server_serves_http_and_streams_30fps_sse_surface_updates() {
     assert_eq!(st_root, 200);
     assert!(head_root.to_ascii_lowercase().contains("text/html"));
     assert!(body_root.contains("color-scheme"));
+
+    let (st_ico, _, _) = http_get(handle.addr, "/favicon.ico");
+    assert!(
+        st_ico == 204 || st_ico == 200,
+        "unexpected /favicon.ico HTTP status: {st_ico}"
+    );
 
     let (st_health, _, body_health) = http_get(handle.addr, "/healthz");
     assert_eq!(st_health, 200);
