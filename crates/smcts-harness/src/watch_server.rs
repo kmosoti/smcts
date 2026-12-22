@@ -1,18 +1,20 @@
 use crate::a2ui::bootstrap_frame;
 use crate::config::RunSpec;
+use crate::live_emitter::{LiveEventLine, now_ms};
 use crate::pilot::run_single_live;
+use crate::telemetry::PilotRecord;
 use crate::watch_http::{WatchState, handle_client};
 use crate::watch_spindle::WatchSpindleTailer;
 use smcts_core::registers::fnv1a_64;
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const EMBEDDED_INDEX_HTML: &str = include_str!("../assets/web/index.html");
 
@@ -91,13 +93,50 @@ fn compact_valid_json(bytes: &[u8]) -> Option<String> {
     serde_json::to_string(&val).ok()
 }
 
+fn append_episode_complete_event(
+    ep_dir: &Path,
+    rec: &PilotRecord,
+    duration_ns: u64,
+) -> Result<(), String> {
+    let evt_path = ep_dir.join("events.jsonl");
+    let last_seq = fs::read_to_string(&evt_path)
+        .ok()
+        .map(|raw| {
+            raw.lines()
+                .filter_map(|l| serde_json::from_str::<LiveEventLine>(l.trim()).ok())
+                .map(|e| e.seq)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let mut payload = serde_json::to_value(rec).unwrap_or_default();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("duration_ns".to_string(), serde_json::json!(duration_ns));
+    }
+    let line = serde_json::to_string(&LiveEventLine {
+        seq: last_seq.saturating_add(1),
+        timestamp_ms: now_ms(),
+        kind: "episode_complete".to_string(),
+        payload,
+    })
+    .map_err(|e| format!("serialize episode_complete: {e}"))?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&evt_path)
+        .map_err(|e| format!("open {}: {e}", evt_path.display()))?;
+    let mut w = BufWriter::new(file);
+    writeln!(w, "{line}").map_err(|e| format!("append {}: {e}", evt_path.display()))?;
+    w.flush()
+        .map_err(|e| format!("flush {}: {e}", evt_path.display()))
+}
+
 fn watcher_loop(
     surface_file: PathBuf,
     events_file: PathBuf,
     tick_ms: u64,
     stop: Arc<AtomicBool>,
     shared: Arc<(Mutex<WatchState>, Condvar)>,
-    mut spindle_tailer: WatchSpindleTailer,
 ) {
     let mut last_sig: Option<(u128, u64, u64)> = None;
     let mut events_offset = 0u64;
@@ -150,10 +189,8 @@ fn watcher_loop(
         if changed {
             shared.1.notify_all();
         }
-        spindle_tailer.poll();
         thread::sleep(Duration::from_millis(tick_ms));
     }
-    spindle_tailer.finish();
 }
 
 pub fn start_watch_server(config: WatchConfig) -> Result<WatchHandle, String> {
@@ -198,22 +235,29 @@ pub fn start_watch_server_with_spindle(
     if let Some(ep) = config.live_episode {
         let ep_dir = live_dir.clone();
         thread::spawn(move || {
-            let _ = run_single_live(ep.spec, Some(&ep_dir), ep.step_delay_ms);
+            let t0 = Instant::now();
+            if let Ok(rec) = run_single_live(ep.spec, Some(&ep_dir), ep.step_delay_ms) {
+                let duration_ns = t0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                let _ = append_episode_complete_event(&ep_dir, &rec, duration_ns);
+            }
         });
     }
 
-    let spindle_tailer = WatchSpindleTailer::new(&live_dir, spindle_socket.as_deref());
+    let s_stop = Arc::clone(&stop);
+    let s_dir = live_dir;
+    let s_join = thread::spawn(move || {
+        let mut spindle_tailer = WatchSpindleTailer::new(&s_dir, spindle_socket.as_deref());
+        while !s_stop.load(Ordering::Relaxed) {
+            spindle_tailer.poll();
+            thread::sleep(Duration::from_millis(tick_ms));
+        }
+        spindle_tailer.finish();
+    });
+
     let w_stop = Arc::clone(&stop);
     let w_shared = Arc::clone(&shared);
     let w_join = thread::spawn(move || {
-        watcher_loop(
-            surface_file,
-            events_file,
-            tick_ms,
-            w_stop,
-            w_shared,
-            spindle_tailer,
-        );
+        watcher_loop(surface_file, events_file, tick_ms, w_stop, w_shared);
     });
 
     let a_stop = Arc::clone(&stop);
@@ -236,6 +280,7 @@ pub fn start_watch_server_with_spindle(
         }
         a_shared.1.notify_all();
         let _ = w_join.join();
+        let _ = s_join.join();
     });
 
     Ok(WatchHandle {

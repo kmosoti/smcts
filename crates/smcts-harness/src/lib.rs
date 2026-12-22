@@ -8,9 +8,11 @@ pub mod crafter_runner;
 pub mod features;
 pub mod live_emitter;
 pub mod pilot;
+pub mod pilot_live;
 pub mod report;
 pub mod schemas;
 pub mod spindle;
+pub mod spindle_wire;
 pub mod telemetry;
 pub mod watch_http;
 pub mod watch_server;
@@ -35,7 +37,7 @@ pub use smcts_bridge::BridgeReady;
 pub use smcts_core::PhaseZeroMarker;
 pub use smcts_jepa::JepaReady;
 pub use smcts_verifier::VerifierReady;
-pub use spindle::{SpindleSink, resolve_spindle_socket};
+pub use spindle::{SpindleSink, SpindleStats, resolve_spindle_socket};
 pub use telemetry::PilotRecord;
 pub use watch_server::{
     EMBEDDED_INDEX_HTML, LiveEpisodeArgs, WatchConfig, WatchHandle, start_watch_server,

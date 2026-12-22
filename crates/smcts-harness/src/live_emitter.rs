@@ -1,4 +1,4 @@
-use crate::a2ui::A2uiFrame;
+use crate::a2ui::{A2uiFrame, PilotStreamModel, bootstrap_frame};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -17,6 +17,8 @@ pub struct LiveEventLine {
 pub struct LiveEmitter {
     dir: PathBuf,
     seq: u64,
+    last_frame: Option<A2uiFrame>,
+    pilot_overlay: Option<PilotStreamModel>,
 }
 
 #[must_use]
@@ -32,6 +34,8 @@ impl LiveEmitter {
         Ok(Self {
             dir: dir.to_path_buf(),
             seq: 0,
+            last_frame: None,
+            pilot_overlay: None,
         })
     }
 
@@ -45,12 +49,38 @@ impl LiveEmitter {
         self.seq
     }
 
+    pub fn set_pilot_overlay(&mut self, overlay: Option<PilotStreamModel>) {
+        self.pilot_overlay = overlay;
+    }
+
+    #[must_use]
+    pub fn latest_frame_or_bootstrap(&self) -> A2uiFrame {
+        self.last_frame.clone().unwrap_or_else(bootstrap_frame)
+    }
+
     pub fn emit_frame(
         &mut self,
         kind: &str,
         frame: &mut A2uiFrame,
         payload: serde_json::Value,
     ) -> Result<(), String> {
+        if let Some(ref ps) = self.pilot_overlay
+            && frame.data_model.pilot_stream.total_runs <= 1
+        {
+            let cur_label = frame.data_model.pilot_stream.current_label.clone();
+            let cur_cfg = frame.data_model.pilot_stream.current_config.clone();
+            let cur_eps = frame.data_model.pilot_stream.current_epsilon;
+            let mut merged = ps.clone();
+            if !cur_label.is_empty() {
+                merged.current_label = cur_label;
+            }
+            if !cur_cfg.is_empty() {
+                merged.current_config = cur_cfg;
+                merged.current_epsilon = cur_eps;
+            }
+            frame.data_model.pilot_stream = merged;
+        }
+
         self.seq = self.seq.saturating_add(1);
         let ts = now_ms();
         frame.seq = self.seq;
@@ -87,6 +117,7 @@ impl LiveEmitter {
         writeln!(ef, "{line}").map_err(|e| format!("append {}: {e}", evt_path.display()))?;
         ef.flush()
             .map_err(|e| format!("flush {}: {e}", evt_path.display()))?;
+        self.last_frame = Some(frame.clone());
         Ok(())
     }
 }

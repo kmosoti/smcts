@@ -106,7 +106,10 @@ pub fn load_records_from_dir(dir: &Path) -> Result<Vec<PilotRecord>, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
         let p = entry.map_err(|e| e.to_string())?.path();
-        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+        if p.is_file()
+            && p.extension().and_then(|s| s.to_str()) == Some("jsonl")
+            && p.file_name().and_then(|n| n.to_str()) != Some("events.jsonl")
+        {
             paths.push(p);
         }
     }
