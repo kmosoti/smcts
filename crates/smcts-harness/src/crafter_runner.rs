@@ -1,13 +1,10 @@
 use crate::config::{AblationConfig, BUDGET_LADDER};
 use crate::core_loop::{
-    find_or_alloc_query_cell, handle_refutation, is_cell_blocked, push_residual,
-    record_budget_timeout, sync_cell_lit,
+    cem_config_for_rollout, find_or_alloc_query_cell, handle_refutation, is_cell_blocked,
+    parse_rollout_directive, push_residual, record_budget_timeout, sync_cell_lit,
 };
 use crate::crafter_plan::{guided_segment, next_subgoal};
-use crate::features::{
-    active_exclusions_from_core, calibrate_conformal, crafter_goal_anchor,
-    crafter_snapshot_to_features,
-};
+use crate::features::{calibrate_conformal, crafter_goal_anchor, crafter_snapshot_to_features};
 use crate::schemas::{
     crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
 };
@@ -18,18 +15,17 @@ use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{ActionId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation};
-use smcts_jepa::{CemConfig, CemPlanner, EpsilonLevel, encode_crafter};
-use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask, CrafterViolation};
+use smcts_jepa::{CemPlanner, EpsilonLevel, encode_crafter};
+use smcts_verifier::{
+    CrafterAction, CrafterConfig, CrafterEnv, CrafterTask, CrafterViolation, SegmentViolation,
+};
 use std::time::Instant;
 
 fn action_to_id(a: CrafterAction) -> ActionId {
     ActionId(a.as_index() as u16)
 }
 
-fn is_benign_facing_turn(
-    segment: &[CrafterAction],
-    violations: &[smcts_verifier::SegmentViolation],
-) -> bool {
+fn is_benign_facing_turn(segment: &[CrafterAction], violations: &[SegmentViolation]) -> bool {
     !violations.is_empty()
         && violations.iter().all(|v| {
             v.violation == CrafterViolation::BlockedTerrain
@@ -50,6 +46,20 @@ fn is_benign_facing_turn(
                     )
                 })
         })
+}
+
+fn is_concrete_violation(violations: &[SegmentViolation]) -> bool {
+    violations.iter().any(|v| {
+        matches!(
+            v.violation,
+            CrafterViolation::MissingTable
+                | CrafterViolation::MissingFurnace
+                | CrafterViolation::MissingWoodPickaxe
+                | CrafterViolation::MissingStonePickaxe
+                | CrafterViolation::LowResource
+                | CrafterViolation::VitalsDepleted
+        )
+    })
 }
 
 pub fn run_crafter_ladder(
@@ -81,15 +91,13 @@ pub fn run_crafter_ladder(
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), task_goal_fluent(task)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
-
     let fluents = crafter_fluent_specs();
     let schemas = crafter_action_schemas();
     let mu_prior = encode_crafter(&crafter_snapshot_to_features(&env.snapshot()));
     let mut records = Vec::with_capacity(ladder.len());
     let mut total_iters = 0u32;
     let mut failed_attempts = 0u32;
-    let mut prev_clamped = 0usize;
-    let mut need_reground = false;
+    let mut pending_mid_lit: Option<Lit> = None;
 
     for (rung_idx, &rung_budget) in ladder.iter().enumerate() {
         if rung_idx > 0 {
@@ -111,34 +119,22 @@ pub fn run_crafter_ladder(
             let subgoal = next_subgoal(&snap);
 
             let t_sym = Instant::now();
-            let directive = core.poll_directive();
             let margin = calibrate_conformal(&residuals, 3, config.conformal_enabled());
-            let mut exclusions = active_exclusions_from_core(&core, &registry, margin);
-            if exclusions.len() > 6 {
-                let start = exclusions.len() - 6;
-                exclusions.drain(0..start);
-            }
+            let Some(rctx) = parse_rollout_directive(
+                &core,
+                &registry,
+                core.poll_directive(),
+                margin,
+                pending_mid_lit,
+            )?
+            else {
+                break;
+            };
             let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_curr, true);
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
-            let _clamped_count = match &directive {
-                Directive::RequestRollout { clamped_lits, .. } => clamped_lits.len(),
-                Directive::Done(_) => break,
-                _ => 0,
-            };
-
-            let cem_cfg = CemConfig {
-                samples: 8,
-                horizon: 3,
-                iterations: 3,
-                elite_frac: 0.25,
-                init_std: 0.42,
-                r_ood: 3.0,
-                goal_weight: 0.8,
-                goal_bandwidth: 0.6,
-                reward_weight: 0.15,
-                action_count: 17,
-            };
+            let cem_cfg = cem_config_for_rollout(&rctx, pending_mid_lit, 3, 17);
+            pending_mid_lit = None;
             let cem = CemPlanner::new(cem_cfg, config.energy_config(margin));
             let cem_seed = seed
                 .wrapping_mul(0x9e37_79b9)
@@ -147,30 +143,12 @@ pub fn run_crafter_ladder(
                 &z_curr,
                 &mu_prior,
                 Some(&anchor),
-                &exclusions,
+                &rctx.exclusions,
                 epsilon,
                 cem_seed,
             );
             predictor_evals += cem_out.predictor_step_evals;
             ood_events += cem_out.ood_events;
-
-            let has_stale_budget = core
-                .neg_cache()
-                .iter()
-                .any(|(_, c)| !c.exactness.is_proved());
-            if need_reground || has_stale_budget {
-                let re_out = cem.optimize(
-                    &z_curr,
-                    &mu_prior,
-                    Some(&anchor),
-                    &exclusions,
-                    epsilon,
-                    cem_seed ^ 0xA5A5,
-                );
-                predictor_evals += re_out.predictor_step_evals;
-                ood_events += re_out.ood_events;
-            }
-            need_reground = false;
 
             let guided = guided_segment(&env, subgoal);
             let cem_actions: Vec<CrafterAction> = cem_out
@@ -184,7 +162,7 @@ pub fn run_crafter_ladder(
                 })
                 .unwrap_or_else(|| vec![CrafterAction::Noop]);
 
-            let cell_blocked = is_cell_blocked(config, &exclusions, &z_curr);
+            let cell_blocked = is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_curr);
             let candidate_actions = if !config.r_plus_clamping() {
                 cem_actions
             } else if cell_blocked {
@@ -194,9 +172,19 @@ pub fn run_crafter_ladder(
                 && !cem_actions.is_empty()
             {
                 cem_actions
+            } else if let Some(hint_aid) = rctx.hint_action
+                && rctx.warm_start_hit
+                && guided.first().is_some_and(|a| action_to_id(*a) == hint_aid)
+            {
+                guided.clone()
             } else {
                 guided.clone()
             };
+
+            if candidate_actions.is_empty() {
+                failed_attempts += 4;
+                continue;
+            }
 
             let st = core.stage();
             let t_sym2 = Instant::now();
@@ -211,10 +199,11 @@ pub fn run_crafter_ladder(
                 action_ids.push(aid);
             }
             let _ = sync_cell_lit(&mut core, q_cell.id);
+            let bp_bytes = epsilon.basis_points().to_le_bytes();
             let pkey = PhaseKey::from_bytes(
                 &[snap.player_x, snap.player_y, snap.inventory.wood],
                 &[task as u8, subgoal_fluent_id(subgoal).0 as u8],
-                &[epsilon.basis_points() as u8],
+                &bp_bytes,
             );
             let seg_fluents = if total_iters == 1 {
                 fluents.clone()
@@ -286,7 +275,8 @@ pub fn run_crafter_ladder(
                     let gcheck = env.verify_segment(&[*first_good]);
                     z_good = encode_crafter(&crafter_snapshot_to_features(&gcheck.final_snapshot));
                 }
-                handle_refutation(
+                let spurious = !is_concrete_violation(&check.violations) || cell_blocked;
+                pending_mid_lit = handle_refutation(
                     &mut core,
                     &mut registry,
                     config,
@@ -295,8 +285,7 @@ pub fn run_crafter_ladder(
                     &action_ids,
                     &z_good,
                     &z_after_sim,
-                    &mut prev_clamped,
-                    &mut need_reground,
+                    spurious,
                     &mut symbolic_ns,
                 )?;
             }
