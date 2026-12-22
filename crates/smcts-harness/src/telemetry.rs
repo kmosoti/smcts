@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use smcts_jepa::EpsilonLevel;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
@@ -23,10 +23,71 @@ pub struct PilotRecord {
     pub cache_evictions: u64,
 }
 
+pub type ResumeKey = (String, String, u64, u64, String, u32);
+
+#[must_use]
+pub fn record_resume_key(rec: &PilotRecord) -> ResumeKey {
+    let bps = EpsilonLevel::from_f64(rec.epsilon)
+        .map_or((rec.epsilon * 10_000.0).round() as u64, |e| {
+            e.basis_points()
+        });
+    (
+        rec.env.clone(),
+        rec.task.clone(),
+        rec.seed,
+        bps,
+        rec.config.clone(),
+        rec.budget,
+    )
+}
+
 #[must_use]
 pub fn parse_epsilon_str(s: &str) -> Option<EpsilonLevel> {
     let v: f64 = s.trim().parse().ok()?;
     EpsilonLevel::from_f64(v)
+}
+
+pub fn load_valid_jsonl_for_resume(path: &Path) -> Result<Vec<PilotRecord>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    let mut valid_end = 0usize;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel_nl) = bytes[pos..].iter().position(|&b| b == b'\n') else {
+            // Incomplete trailing line without newline (preemption mid-write): truncate.
+            break;
+        };
+        let next_pos = pos + rel_nl + 1;
+        let slice = &bytes[pos..pos + rel_nl];
+        let trimmed = std::str::from_utf8(slice).ok().map(str::trim);
+        match trimmed {
+            Some("") => {
+                valid_end = next_pos;
+            }
+            Some(s) => match serde_json::from_str::<PilotRecord>(s) {
+                Ok(rec) => {
+                    out.push(rec);
+                    valid_end = next_pos;
+                }
+                Err(_) => break,
+            },
+            None => break,
+        }
+        pos = next_pos;
+    }
+
+    if valid_end < bytes.len() {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("open {} for truncate: {e}", path.display()))?;
+        file.set_len(valid_end as u64)
+            .map_err(|e| format!("truncate {}: {e}", path.display()))?;
+    }
+    Ok(out)
 }
 
 pub fn write_jsonl(path: &Path, records: &[PilotRecord]) -> Result<(), String> {
