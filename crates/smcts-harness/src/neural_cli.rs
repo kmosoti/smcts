@@ -47,6 +47,12 @@ fn load_ckpt(path: &Path) -> Result<JepaCheckpoint, String> {
 
 pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
     let p = parse_neural_pilot_args(args)?;
+    if p.seeds > 0 {
+        let max_offset = (p.seeds - 1) as u64;
+        p.base_seed
+            .checked_add(max_offset)
+            .ok_or_else(|| format!("seed overflow: {} + {max_offset}", p.base_seed))?;
+    }
     let ckpt = load_ckpt(&p.ckpt_path)?;
     let untrained_ckpt = JepaCheckpoint::untrained_seeded(ckpt.arch, 0xCAFE_1A00);
     let peer_ckpts: Vec<JepaCheckpoint> = p
