@@ -136,3 +136,24 @@ pub fn evaluate_energy_with_goal(
         repulse + e_goal
     }
 }
+
+#[must_use]
+pub fn blend_prior_anchor(
+    global_mu: &LatentVec,
+    subgoal_anchor: Option<&LatentVec>,
+    local_blend: f32,
+) -> LatentVec {
+    let w = if local_blend.is_finite() {
+        local_blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let Some(anchor) = subgoal_anchor else {
+        return *global_mu;
+    };
+    let mut out = [0.0f32; crate::embed::LATENT_DIM];
+    for ((dst, &g), &a) in out.iter_mut().zip(global_mu.iter()).zip(anchor.iter()) {
+        *dst = g * (1.0 - w) + a * w;
+    }
+    out
+}
