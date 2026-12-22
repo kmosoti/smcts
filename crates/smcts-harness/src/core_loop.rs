@@ -1,7 +1,9 @@
 use crate::a2ui::BackjumpArc;
 use crate::config::AblationConfig;
 use crate::features::{active_exclusions_from_clauses, point_box_around};
-use smcts_bridge::{CegarOutcome, CellRegistry, HyperCell, classify_and_refine};
+use smcts_bridge::{
+    CegarOutcome, CegarPolicy, CellRegistry, HyperCell, classify_and_refine_with_policy,
+};
 use smcts_core::SmctsCore;
 use smcts_core::provenance::AtomKind;
 use smcts_core::types::{ActionId, CellId, Exactness, Lit, Stage};
@@ -162,6 +164,39 @@ pub fn handle_refutation(
     spurious_candidate: bool,
     symbolic_ns: &mut u64,
 ) -> Result<(Option<Lit>, Option<BackjumpArc>), String> {
+    handle_refutation_with_policy(
+        core,
+        registry,
+        config,
+        q_cell,
+        stage,
+        action_ids,
+        z_good,
+        z_bad_raw,
+        spurious_candidate,
+        CegarPolicy::eager(),
+        &[],
+        0,
+        symbolic_ns,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn handle_refutation_with_policy(
+    core: &mut SmctsCore,
+    registry: &mut CellRegistry,
+    config: AblationConfig,
+    q_cell: &HyperCell,
+    stage: Stage,
+    action_ids: &[ActionId],
+    z_good: &LatentVec,
+    z_bad_raw: &LatentVec,
+    spurious_candidate: bool,
+    policy: CegarPolicy,
+    extra_witnesses: &[([f32; 24], bool)],
+    rung_budget: u32,
+    symbolic_ns: &mut u64,
+) -> Result<(Option<Lit>, Option<BackjumpArc>), String> {
     let mut z_bad = *z_bad_raw;
     if l2_distance(&z_bad, z_good) < 1e-4 {
         z_bad[0] = (z_bad[0] + 0.35).clamp(0.0, 1.0);
@@ -213,13 +248,14 @@ pub fn handle_refutation(
     if let Directive::RequestRefine { cell_id, .. } = ref_dir {
         let left_id = registry.allocate_id();
         let right_id = registry.allocate_id();
-        let outcome = classify_and_refine(
-            q_cell,
-            &[(*z_good, true), (z_bad, false)],
-            left_id,
-            right_id,
-        )
-        .map_err(|e| format!("cegar refine error: {e}"))?;
+        let default_wits = [(*z_good, true), (z_bad, false)];
+        let wits = if extra_witnesses.is_empty() {
+            &default_wits[..]
+        } else {
+            extra_witnesses
+        };
+        let outcome = classify_and_refine_with_policy(q_cell, wits, left_id, right_id, policy)
+            .map_err(|e| format!("cegar refine error: {e}"))?;
         match outcome {
             CegarOutcome::SpuriousSplit {
                 parent,
@@ -244,12 +280,17 @@ pub fn handle_refutation(
                 exactness,
             } => {
                 let c_lit = sync_cell_lit(core, cid);
+                let eff_exact = if exactness == Exactness::Budget(0) && rung_budget > 0 {
+                    Exactness::Budget(rung_budget)
+                } else {
+                    exactness
+                };
                 let _ = core.step(Observation::RefinedCells {
                     parent_cell: cell_id,
                     child_cells: Vec::new(),
                     resolved: true,
                     refutation_lits: Some(vec![c_lit.negate()]),
-                    exactness,
+                    exactness: eff_exact,
                 });
             }
         }
