@@ -23,7 +23,7 @@ use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{ActionId, CellId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation, SmctsCore};
-use smcts_jepa::{DOMAIN_CRAFTER, encode_crafter, pack_obs_input};
+use smcts_jepa::{DOMAIN_CRAFTER, NEURAL_LATENT_DIM, encode_crafter, pack_obs_input};
 use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -69,17 +69,7 @@ pub fn run_neural_crafter(
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
     let fluents = crafter_fluent_specs();
     let schemas = crafter_action_schemas();
-    let init_snap = env.snapshot();
-    let init_patch: Vec<u8> = init_snap.local_patch.iter().map(|t| *t as u8).collect();
-    let init_z = backend.encode_domain(
-        &pack_obs_input(
-            &encode_crafter(&crafter_snapshot_to_features(&init_snap)),
-            &init_patch,
-        ),
-        DOMAIN_CRAFTER,
-        perf,
-    )?;
-    let mu_prior = ckpt.project_to_cell(&init_z);
+    let mu_prior = ckpt.project_to_cell(&[0.0f32; NEURAL_LATENT_DIM]);
 
     let mut records = Vec::with_capacity(ladder.len());
     let mut symbolic_ns = 0u64;
@@ -113,7 +103,11 @@ pub fn run_neural_crafter(
             let z_cell = ckpt.project_to_cell(&z_neural);
             let subgoal = next_subgoal(&snap);
             let goal_anchor = match opts.target_anchor {
-                TargetAnchorMode::Subgoal => crafter_goal_anchor(&snap),
+                TargetAnchorMode::Subgoal => {
+                    let g_obs = pack_obs_input(&crafter_goal_anchor(&snap), &patch);
+                    let g_z = backend.encode_domain(&g_obs, DOMAIN_CRAFTER, perf)?;
+                    ckpt.project_to_cell(&g_z)
+                }
                 TargetAnchorMode::Current => z_cell,
             };
             let margin = sched.radius_for_budget(rung_budget);

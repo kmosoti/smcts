@@ -40,6 +40,7 @@ pub fn build_rollout_sequences(meta: &[(u64, u16, u8)], horizon: usize) -> Vec<V
     let mut seqs = Vec::new();
     for mut steps in by_ep.into_values() {
         steps.sort_by_key(|&(s, _)| s);
+        steps.dedup_by_key(|entry| entry.0);
         if steps.len() < horizon {
             continue;
         }

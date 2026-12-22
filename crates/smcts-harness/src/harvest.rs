@@ -107,11 +107,22 @@ fn write_split(
         }
     }
     if rebalance {
-        let extra: Vec<TrajectoryRecord> = records
-            .iter()
-            .filter(|r| (r.env == "crafter" && r.progress >= 0.45) || r.env == "zendo")
-            .cloned()
-            .collect();
+        // Assign fresh episode_id values per cloned episode so duplicate (episode_id, step)
+        // keys never collide and break contiguous multi-step rollout sequence building.
+        let mut remap = std::collections::BTreeMap::new();
+        let mut extra = Vec::new();
+        for r in &records {
+            if (r.env == "crafter" && r.progress >= 0.45) || r.env == "zendo" {
+                let new_ep = *remap.entry(r.episode_id).or_insert_with(|| {
+                    let id = *next_episode_id;
+                    *next_episode_id += 1;
+                    id
+                });
+                let mut cloned = r.clone();
+                cloned.episode_id = new_ep;
+                extra.push(cloned);
+            }
+        }
         records.extend(extra);
     }
 
