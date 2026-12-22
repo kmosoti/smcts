@@ -125,6 +125,8 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         target_anchor: p.target_anchor,
         denoiser_weight: p.denoiser_weight,
         disagreement_threshold: p.disagreement_threshold,
+        cem_horizon: p.cem_horizon,
+        potential_shaping: p.potential_shaping,
         ..NeuralRunOptions::default()
     };
     let mut schedule: Vec<(AblationConfig, NeuralRunOptions)> = AblationConfig::ALL
@@ -155,6 +157,11 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
                 NeuralRunOptions {
                     control_mode: mode,
                     denoiser_weight: den_w,
+                    potential_shaping: if mode == ControlMode::NoEnergy {
+                        false
+                    } else {
+                        base_opts.potential_shaping
+                    },
                     label_override: Some(lbl),
                     ..base_opts
                 },
@@ -171,11 +178,27 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
                 NeuralRunOptions {
                     control_mode: ControlMode::NoEnergy,
                     denoiser_weight: den_w,
+                    potential_shaping: false,
                     label_override: Some("DENOISER_NO_ENERGY"),
                     ..base_opts
                 },
             ));
         }
+        let pot_den_w = if p.denoiser_weight > 0.0 {
+            p.denoiser_weight
+        } else {
+            1.0
+        };
+        schedule.push((
+            AblationConfig::A3,
+            NeuralRunOptions {
+                control_mode: ControlMode::NoEnergy,
+                denoiser_weight: pot_den_w,
+                potential_shaping: true,
+                label_override: Some("POTENTIAL_DENOISER"),
+                ..base_opts
+            },
+        ));
     }
 
     let tasks = TaskKind::all_tasks();

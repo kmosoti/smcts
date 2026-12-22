@@ -1,141 +1,24 @@
 use crate::checkpoint::{
     ACTION_DIM, JepaCheckpoint, NEURAL_LATENT_DIM, NeuralArchConfig, OBS_INPUT_DIM,
-    SigRegNormStats, fit_pca_projector, sigreg_diagnostics_from_latents,
+    fit_pca_projector, sigreg_diagnostics_from_latents,
 };
 use crate::core_mode::CoreMode;
 use crate::neural_burn::{
     NeuralJepaModel, domain_onehot_tensor, radial_chi_sq_tail_loss, random_unit_directions,
     select_device, sigreg_epps_pulley_loss,
 };
+pub use crate::neural_train_types::{
+    NeuralTrainConfig, NeuralTrainReport, Phase1aTrainOpts, TrainSample,
+};
 use crate::train_rollout::{
-    CalibContext, build_act_tensor, build_obs_tensor, build_rollout_sequences, calibrate_d_cal,
-    compute_rollout_loss, encode_all_latents, eval_validation_full,
+    CalibContext, build_batch, build_rollout_sequences, calibrate_d_cal, compute_rollout_loss,
+    encode_all_latents, eval_validation_full, filter_samples_by_domain,
 };
 use crate::world_model::splitmix64;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
-use burn::tensor::TensorData;
 use burn::tensor::activation::sigmoid;
-use serde::{Deserialize, Serialize};
 use std::time::Instant;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TrainSample {
-    pub obs: [f32; OBS_INPUT_DIM],
-    pub action: usize,
-    pub next_obs: [f32; OBS_INPUT_DIM],
-    pub reward: f32,
-    pub progress: f32,
-    pub feasible: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NeuralTrainConfig {
-    pub epochs: usize,
-    pub batch_size: usize,
-    pub lr: f64,
-    pub weight_decay: f32,
-    pub lambda_sigreg: f32,
-    pub lambda_prog: f32,
-    pub lambda_rf: f32,
-    pub hidden_dim: usize,
-    pub seed: u64,
-    pub use_cuda: bool,
-}
-
-impl Default for NeuralTrainConfig {
-    fn default() -> Self {
-        Self {
-            epochs: 25,
-            batch_size: 256,
-            lr: 1.5e-3,
-            weight_decay: 1e-4,
-            lambda_sigreg: 0.01,
-            lambda_prog: 0.25,
-            lambda_rf: 0.20,
-            hidden_dim: 512,
-            seed: 2026,
-            use_cuda: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Phase1aTrainOpts {
-    pub rollout_horizon: usize,
-    pub input_noise_std: f32,
-    pub lambda_denoiser: f32,
-    pub lambda_radial_tail: f32,
-    pub core_mode: CoreMode,
-}
-
-impl Default for Phase1aTrainOpts {
-    fn default() -> Self {
-        Self {
-            rollout_horizon: 1,
-            input_noise_std: 0.0,
-            lambda_denoiser: 0.10,
-            lambda_radial_tail: 0.05,
-            core_mode: CoreMode::Isolated,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NeuralTrainReport {
-    pub initial_loss: f32,
-    pub final_loss: f32,
-    pub val_pred_mse: f32,
-    pub val_sigreg: f32,
-    pub d_cal_quantile: f32,
-    pub d_cal_linf_quantile: f32,
-    pub d_cal_residuals_count: usize,
-    pub feas_temperature: f32,
-    pub sigreg_stats: SigRegNormStats,
-    pub param_count: usize,
-    pub epochs_run: usize,
-    pub rollout_horizon: usize,
-    pub core_mode: String,
-    pub wall_ms: u64,
-}
-
-struct TrainBatch {
-    obs: Tensor<2>,
-    act: Tensor<2>,
-    next_obs: Tensor<2>,
-    rew: Tensor<2>,
-    prog: Tensor<2>,
-    feas: Tensor<2>,
-}
-
-fn build_batch(
-    samples: &[TrainSample],
-    indices: &[usize],
-    device: &Device,
-    noise_std: f32,
-    rng: &mut u64,
-) -> TrainBatch {
-    let b = indices.len();
-    let mut next_obs = Vec::with_capacity(b * OBS_INPUT_DIM);
-    let mut rew = Vec::with_capacity(b);
-    let mut prog = Vec::with_capacity(b);
-    let mut feas = Vec::with_capacity(b);
-    for &idx in indices {
-        let s = &samples[idx];
-        next_obs.extend_from_slice(&s.next_obs);
-        rew.push(s.reward);
-        prog.push(s.progress.clamp(0.0, 1.0));
-        feas.push(if s.feasible { 1.0 } else { 0.0 });
-    }
-    TrainBatch {
-        obs: build_obs_tensor(samples, indices, device, noise_std, rng),
-        act: build_act_tensor(samples, indices, device),
-        next_obs: Tensor::<2>::from_data(TensorData::new(next_obs, [b, OBS_INPUT_DIM]), device),
-        rew: Tensor::<2>::from_data(TensorData::new(rew, [b, 1]), device),
-        prog: Tensor::<2>::from_data(TensorData::new(prog, [b, 1]), device),
-        feas: Tensor::<2>::from_data(TensorData::new(feas, [b, 1]), device),
-    }
-}
 
 pub fn train_and_calibrate(
     train: &[TrainSample],
@@ -166,8 +49,34 @@ pub fn train_and_calibrate_phase1a(
     cfg: &NeuralTrainConfig,
     opts: &Phase1aTrainOpts,
 ) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
+    let raw_train_doms: Vec<u8> = if train_meta.len() == train.len() {
+        train_meta.iter().map(|&(_, _, d)| d).collect()
+    } else {
+        vec![0u8; train.len()]
+    };
+    let (train_f, train_domains, train_kept) =
+        filter_samples_by_domain(train, &raw_train_doms, opts.domain_filter);
+    let train_meta_f: Vec<(u64, u16, u8)> = if train_meta.len() == train.len() {
+        train_kept.iter().map(|&i| train_meta[i]).collect()
+    } else {
+        Vec::new()
+    };
+    let (val_f, val_domains_f, _) = filter_samples_by_domain(val, val_domains, opts.domain_filter);
+    let (d_cal_f, cal_domains_f, _) =
+        filter_samples_by_domain(d_cal, cal_domains, opts.domain_filter);
+    let (train, train_meta, val, val_domains, d_cal, cal_domains) = (
+        train_f.as_slice(),
+        train_meta_f.as_slice(),
+        val_f.as_slice(),
+        val_domains_f.as_slice(),
+        d_cal_f.as_slice(),
+        cal_domains_f.as_slice(),
+    );
     if train.is_empty() || val.is_empty() || d_cal.is_empty() {
-        return Err("train, val, and d_cal must all be non-empty".to_string());
+        return Err(format!(
+            "train, val, and d_cal must all be non-empty after domain_filter={}",
+            opts.domain_filter.as_str()
+        ));
     }
     let t0 = Instant::now();
     let arch = NeuralArchConfig {
@@ -183,11 +92,6 @@ pub fn train_and_calibrate_phase1a(
         .init();
 
     let use_film = opts.core_mode == CoreMode::Modulated;
-    let train_domains: Vec<u8> = if train_meta.len() == train.len() {
-        train_meta.iter().map(|&(_, _, d)| d).collect()
-    } else {
-        vec![0u8; train.len()]
-    };
     let seqs = build_rollout_sequences(train_meta, opts.rollout_horizon);
     let mut order: Vec<usize> = (0..train.len()).collect();
     let mut rng_state = splitmix64(cfg.seed);
@@ -208,7 +112,14 @@ pub fn train_and_calibrate_phase1a(
         while pos < order.len() {
             let end = (pos + bs).min(order.len());
             let sl = &order[pos..end];
-            let batch = build_batch(train, sl, &device, opts.input_noise_std, &mut rng_state);
+            let batch = build_batch(
+                train,
+                sl,
+                &device,
+                opts.input_noise_std,
+                opts.progress_boost,
+                &mut rng_state,
+            );
             let doh = use_film.then(|| {
                 let ds: Vec<u8> = sl.iter().map(|&i| train_domains[i]).collect();
                 domain_onehot_tensor(&ds, &device)
@@ -221,11 +132,12 @@ pub fn train_and_calibrate_phase1a(
             let rf_loss = (rf.clone().slice([0..nb, 0..1]) - batch.rew)
                 .powf_scalar(2.0)
                 .mean()
-                + (sigmoid(rf.slice([0..nb, 1..2])) - batch.feas)
-                    .powf_scalar(2.0)
-                    .mean();
+                + ((sigmoid(rf.slice([0..nb, 1..2])) - batch.feas).powf_scalar(2.0)
+                    * batch.weights.clone())
+                .mean();
             let den_target = diff.clone().powf_scalar(2.0).sum_dim(1).sqrt().detach();
-            let mut total = diff.powf_scalar(2.0).mean()
+            let trans_mse = (diff.powf_scalar(2.0).mean_dim(1) * batch.weights).mean();
+            let mut total = trans_mse
                 + sigreg_epps_pulley_loss(z_curr.clone(), &dirs) * cfg.lambda_sigreg
                 + radial_chi_sq_tail_loss(z_curr, NEURAL_LATENT_DIM) * opts.lambda_radial_tail
                 + (NeuralJepaModel::progression_readout(&z_pred) - batch.prog)
@@ -321,6 +233,8 @@ pub fn train_and_calibrate_phase1a(
         epochs_run: cfg.epochs.max(1),
         rollout_horizon: opts.rollout_horizon.max(1),
         core_mode: opts.core_mode.as_str().to_string(),
+        progress_boost: opts.progress_boost,
+        domain_filter: opts.domain_filter.as_str().to_string(),
         wall_ms: t0.elapsed().as_millis() as u64,
     };
     Ok((ckpt, report))

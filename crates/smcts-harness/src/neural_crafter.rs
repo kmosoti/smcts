@@ -1,30 +1,29 @@
 use crate::a2ui::BackjumpArc;
-use crate::a2ui_build::{build_symbolic_strata, crafter_env_model, emit_step_frame};
-use crate::config::{AblationConfig, BUDGET_LADDER, TargetAnchorMode, TaskKind};
+use crate::config::AblationConfig;
 use crate::core_loop::{
     find_or_alloc_query_cell, handle_refutation_at_step, is_cell_blocked, parse_rollout_directive,
-    record_budget_timeout, sync_cell_lit,
+    record_budget_timeout,
 };
-use crate::crafter_plan::{
-    guided_segment, is_benign_facing_turn, is_concrete_violation, next_subgoal,
-};
-use crate::features::{crafter_goal_anchor, crafter_snapshot_to_features};
+use crate::crafter_plan::{is_benign_facing_turn, is_concrete_violation, next_subgoal};
+use crate::features::crafter_snapshot_to_features;
 use crate::live_emitter::LiveEmitter;
+use crate::neural_crafter_aux::{
+    budget_ladder_upto, build_crafter_record, emit_crafter_step_frame, make_cegar_policy,
+    make_conformal_schedule, propose_crafter_candidate, resolve_crafter_anchor,
+    select_crafter_candidate,
+};
 use crate::neural_eval::{
-    NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
-    build_neural_latent_model, neural_cem_plan, push_cell_witness,
+    NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions, neural_cem_plan,
+    push_cell_witness,
 };
-use crate::schemas::{
-    crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
-};
+use crate::schemas::{crafter_action_schemas, crafter_fluent_specs, task_goal_fluent};
 use crate::telemetry::PilotRecord;
-use smcts_bridge::{CegarPolicy, CellRegistry, ConformalSchedule};
+use smcts_bridge::CellRegistry;
 use smcts_core::provenance::AtomKind;
-use smcts_core::registers::PhaseKey;
-use smcts_core::types::{ActionId, CellId, Lit, Stage};
+use smcts_core::types::{CellId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation, SmctsCore};
 use smcts_jepa::{DOMAIN_CRAFTER, NEURAL_LATENT_DIM, encode_crafter, pack_obs_input};
-use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask};
+use smcts_verifier::{CrafterConfig, CrafterEnv, CrafterTask};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -42,27 +41,17 @@ pub fn run_neural_crafter(
 ) -> Result<Vec<PilotRecord>, String> {
     let ckpt = backend.ckpt();
     let cfg_label = opts.config_label(config);
-    let ladder: Vec<u32> = BUDGET_LADDER
-        .iter()
-        .copied()
-        .filter(|&b| b <= max_budget)
-        .collect();
+    let ladder = budget_ladder_upto(max_budget);
     let mut env = CrafterEnv::new(CrafterConfig::new(task, seed).with_max_steps(256));
     let mut core = SmctsCore::new(config.core_config(ladder[0]));
     let mut registry = CellRegistry::new();
     let mut witnesses: BTreeMap<CellId, Vec<([f32; 24], bool)>> = BTreeMap::new();
-    let eff_q = ckpt.effective_linf_quantile();
-    let sched = if opts.annealed {
-        ConformalSchedule::budget_annealed(eff_q, 64, 0.50)
-    } else if config.conformal_enabled() {
-        ConformalSchedule::fixed(eff_q)
+    let sched = make_conformal_schedule(ckpt.effective_linf_quantile(), config, opts.annealed);
+    let policy = make_cegar_policy(config);
+    let horizon = if opts.cem_horizon == 0 {
+        3
     } else {
-        ConformalSchedule::fixed(0.0)
-    };
-    let policy = if config.cegar_d_max() > 0 {
-        CegarPolicy::phase1_hysteresis()
-    } else {
-        CegarPolicy::eager()
+        opts.cem_horizon
     };
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), task_goal_fluent(task)));
@@ -72,12 +61,9 @@ pub fn run_neural_crafter(
     let mu_prior = ckpt.project_to_cell(&[0.0f32; NEURAL_LATENT_DIM]);
 
     let mut records = Vec::with_capacity(ladder.len());
-    let mut symbolic_ns = 0u64;
-    let mut predictor_evals = 0usize;
-    let mut verifier_calls = 0usize;
-    let mut ood_events = 0usize;
-    let mut total_iters = 0u32;
-    let mut failed_attempts = 0u32;
+    let (mut symbolic_ns, mut predictor_evals, mut verifier_calls, mut ood_events) =
+        (0u64, 0usize, 0usize, 0usize);
+    let (mut total_iters, mut failed_attempts) = (0u32, 0u32);
     let mut pending_mid_lit: Option<Lit> = None;
     let mut last_cut: Option<BackjumpArc> = None;
     let mut last_encoded_stage: Option<Stage> = None;
@@ -102,14 +88,15 @@ pub fn run_neural_crafter(
                 backend.encode_domain(&pack_obs_input(&obs_f, &patch), DOMAIN_CRAFTER, perf)?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let subgoal = next_subgoal(&snap);
-            let goal_anchor = match opts.target_anchor {
-                TargetAnchorMode::Subgoal => {
-                    let g_obs = pack_obs_input(&crafter_goal_anchor(&snap), &patch);
-                    let g_z = backend.encode_domain(&g_obs, DOMAIN_CRAFTER, perf)?;
-                    ckpt.project_to_cell(&g_z)
-                }
-                TargetAnchorMode::Current => z_cell,
-            };
+            let goal_anchor = resolve_crafter_anchor(
+                backend,
+                &snap,
+                subgoal,
+                &patch,
+                z_cell,
+                opts.target_anchor,
+                perf,
+            )?;
             let margin = sched.radius_for_budget(rung_budget);
 
             let t_sym = Instant::now();
@@ -145,8 +132,9 @@ pub fn run_neural_crafter(
                     hint_action: rctx.hint_action.map(|a| a.0 as usize),
                     denoiser_weight: opts.denoiser_weight,
                     disagreement_threshold: opts.disagreement_threshold,
+                    potential_shaping: opts.potential_shaping,
                     budget: rung_budget,
-                    horizon: 3,
+                    horizon,
                     seed: cem_seed,
                 },
                 perf,
@@ -155,68 +143,33 @@ pub fn run_neural_crafter(
             ood_events += cem_res.ood_hits;
             pending_mid_lit = None;
 
-            let cem_acts: Vec<CrafterAction> = cem_res
-                .actions
-                .iter()
-                .filter_map(|&idx| CrafterAction::from_index(idx as u8))
-                .collect();
             let cell_blocked = is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
-            // Zero solver oracle leakage in neural/random/untrained/no-energy modes!
-            // Only the explicit `ORACLE` upper-bound control may call `guided_segment`.
-            let candidate = if opts.control_mode.allow_oracle_fallback() {
-                let g = guided_segment(&env, subgoal);
-                if g.is_empty() { cem_acts } else { g }
-            } else if cell_blocked || cem_acts.is_empty() {
-                vec![CrafterAction::Noop]
-            } else if cem_res.disagreement_stop {
-                vec![cem_acts[0]]
-            } else {
-                cem_acts
-            };
+            let candidate = select_crafter_candidate(
+                &env,
+                subgoal,
+                &cem_res.actions,
+                opts.control_mode.allow_oracle_fallback(),
+                cell_blocked,
+                cem_res.disagreement_stop,
+            );
             if candidate.is_empty() {
                 failed_attempts += 4;
                 continue;
             }
 
-            let st = core.stage();
-            let sg_var = core.register_atom(AtomKind::Fluent(st, subgoal_fluent_id(subgoal)));
-            let mut aids = Vec::with_capacity(candidate.len());
-            for (idx, &a) in candidate.iter().enumerate() {
-                let aid = ActionId(a.as_index() as u16);
-                core.register_atom(AtomKind::Action(
-                    Stage(st.0.saturating_add(idx as u16)),
-                    aid,
-                ));
-                aids.push(aid);
-            }
-            let _ = sync_cell_lit(&mut core, q_cell.id);
-            let pkey = PhaseKey::from_bytes(
-                &[snap.player_x, snap.player_y, snap.inventory.wood],
-                &[task as u8, subgoal_fluent_id(subgoal).0 as u8],
-                &rung_budget.to_le_bytes(),
-            );
-            let need_frame = last_encoded_stage.is_none_or(|prev| st.0 > prev.0);
-            if need_frame {
-                last_encoded_stage = Some(st);
-            }
-            let next_dir = core
-                .step(Observation::CandidateProposed {
-                    actions: aids.clone(),
-                    cells: vec![q_cell.id],
-                    segment_fluents: if need_frame {
-                        fluents.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    segment_actions: if need_frame {
-                        schemas.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    goal_lits: vec![Lit::pos(goal_var)],
-                    phase_key: pkey,
-                })
-                .map_err(|e| format!("neural crafter propose: {e}"))?;
+            let (st, sg_var, aids, next_dir) = propose_crafter_candidate(
+                &mut core,
+                q_cell.id,
+                &snap,
+                task,
+                subgoal,
+                &candidate,
+                &fluents,
+                &schemas,
+                goal_var,
+                rung_budget,
+                &mut last_encoded_stage,
+            )?;
             if !matches!(next_dir, Directive::RequestVerify { .. }) {
                 if matches!(next_dir, Directive::Done(_)) {
                     break;
@@ -279,8 +232,15 @@ pub fn run_neural_crafter(
             if let Some(em) = emitter.as_deref_mut()
                 && total_iters % 6 == 1
             {
-                let cur_snap = env.snapshot();
-                let cl = build_neural_latent_model(
+                emit_crafter_step_frame(
+                    em,
+                    backend.name(),
+                    task,
+                    cfg_label,
+                    &env,
+                    &core,
+                    &registry,
+                    last_cut.clone(),
                     &z_neural,
                     &z_cell,
                     &mu_prior,
@@ -289,20 +249,6 @@ pub fn run_neural_crafter(
                     config,
                     margin,
                     ood_events,
-                );
-                emit_step_frame(
-                    Some(em),
-                    0,
-                    "neural_crafter_step",
-                    "Grid2D",
-                    crafter_env_model(&env, &cur_snap),
-                    build_symbolic_strata(&core, &registry, last_cut.clone()),
-                    cl,
-                    format!("neural:{}/{task:?} {cfg_label}", backend.name()),
-                    cfg_label,
-                    0.0,
-                    cur_snap.solved,
-                    serde_json::json!({"step": cur_snap.step, "backend": backend.name()}),
                 );
             }
         }
@@ -315,23 +261,18 @@ pub fn run_neural_crafter(
                 &mut symbolic_ns,
             );
         }
-        records.push(PilotRecord {
-            env: "crafter".to_string(),
-            task: TaskKind::Crafter(task).as_str().to_string(),
-            config: cfg_label.to_string(),
-            epsilon: 0.0,
-            budget: rung_budget,
+        records.push(build_crafter_record(
+            task,
+            cfg_label,
+            rung_budget,
             seed,
-            solved: env.is_task_solved(),
-            steps: u32::from(env.snapshot().step),
-            predictor_step_evals: predictor_evals,
+            &env,
+            predictor_evals,
             verifier_calls,
-            symbolic_cpu_ns: symbolic_ns,
+            symbolic_ns,
             ood_events,
-            cegar_splits: core.stats().cegar_splits,
-            core_clauses: core.neg_core().len(),
-            cache_evictions: core.neg_cache().eviction_count(),
-        });
+            &core,
+        ));
     }
     Ok(records)
 }

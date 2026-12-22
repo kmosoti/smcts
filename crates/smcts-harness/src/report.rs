@@ -250,6 +250,7 @@ pub fn generate_report(records: &[PilotRecord], n_boot: usize, seed: u64) -> Pil
         ("N1", "D2_ANNEALED", "RANDOM"),
         ("N1", "D2_ANNEALED", "ORACLE"),
         ("N2", "DENOISER_NO_ENERGY", "NO_ENERGY"),
+        ("N3", "POTENTIAL_DENOISER", "NO_ENERGY"),
     ];
     for (idx, &(hyp, tr, bl)) in phase1a_specs.iter().enumerate() {
         if present.contains(tr) && present.contains(bl) {
@@ -261,7 +262,7 @@ pub fn generate_report(records: &[PilotRecord], n_boot: usize, seed: u64) -> Pil
     let adj_ps = apply_holm_bonferroni(&raw_ps);
     for (ev, adj) in evaluations.iter_mut().skip(1).zip(adj_ps) {
         ev.p_holm = adj;
-        if matches!(ev.hypothesis.as_str(), "N1" | "N2")
+        if matches!(ev.hypothesis.as_str(), "N1" | "N2" | "N3")
             && ev.status == HypothesisStatus::Supported
             && adj >= 0.05
         {

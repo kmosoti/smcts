@@ -17,6 +17,8 @@ pub struct NeuralRunOptions {
     pub target_anchor: TargetAnchorMode,
     pub denoiser_weight: f32,
     pub disagreement_threshold: f32,
+    pub cem_horizon: usize,
+    pub potential_shaping: bool,
     pub label_override: Option<&'static str>,
 }
 
@@ -28,6 +30,8 @@ impl Default for NeuralRunOptions {
             target_anchor: TargetAnchorMode::Subgoal,
             denoiser_weight: 0.0,
             disagreement_threshold: 0.0,
+            cem_horizon: 0,
+            potential_shaping: false,
             label_override: None,
         }
     }

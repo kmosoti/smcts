@@ -36,6 +36,64 @@ impl CoreMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainFilter {
+    #[default]
+    All,
+    Crafter,
+    Zendo,
+}
+
+impl DomainFilter {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "all" | "" => Some(Self::All),
+            "crafter" => Some(Self::Crafter),
+            "zendo" => Some(Self::Zendo),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Crafter => "crafter",
+            Self::Zendo => "zendo",
+        }
+    }
+
+    #[must_use]
+    pub const fn matches(self, domain_id: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::Crafter => domain_id == DOMAIN_CRAFTER,
+            Self::Zendo => domain_id == DOMAIN_ZENDO,
+        }
+    }
+}
+
+#[must_use]
+pub fn compute_progress_weight(reward: f32, progress: f32, boost: f32) -> f32 {
+    if !boost.is_finite() || boost <= 0.0 {
+        return 1.0;
+    }
+    let rew = if reward.is_finite() {
+        reward.max(0.0)
+    } else {
+        0.0
+    };
+    let prog = if progress.is_finite() {
+        progress.max(0.0)
+    } else {
+        0.0
+    };
+    let signal = rew.max(prog).clamp(0.0, 1.0);
+    1.0 + boost * signal
+}
+
 /// FiLM + SwiGLU modulation adapter conditioned on `domain_id` (`0 = crafter`, `1 = zendo`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreModulationWeights {

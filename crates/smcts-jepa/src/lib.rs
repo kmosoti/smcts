@@ -13,7 +13,11 @@ pub mod neural_loss;
 pub mod neural_runtime;
 #[cfg(feature = "neural-burn")]
 pub mod neural_train;
+#[cfg(feature = "neural-burn")]
+pub mod neural_train_types;
 pub mod sigreg;
+#[cfg(feature = "neural-burn")]
+pub mod train_calib;
 #[cfg(feature = "neural-burn")]
 pub mod train_rollout;
 pub mod weights;
@@ -25,7 +29,10 @@ pub use checkpoint::{
     NeuralStepOutput, OBS_INPUT_DIM, SigRegNormStats, fit_orthogonal_projector, fit_pca_projector,
     pack_obs_input, sigreg_diagnostics_from_latents,
 };
-pub use core_mode::{CoreMode, CoreModulationWeights, DOMAIN_CRAFTER, DOMAIN_ZENDO};
+pub use core_mode::{
+    CoreMode, CoreModulationWeights, DOMAIN_CRAFTER, DOMAIN_ZENDO, DomainFilter,
+    compute_progress_weight,
+};
 pub use embed::{
     CrafterFeatures, LATENT_DIM, LatentVec, ZendoFeatures, encode_crafter, encode_zendo,
 };

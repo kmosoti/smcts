@@ -1,22 +1,19 @@
-use crate::a2ui::ContinuousLatentModel;
 use crate::config::{AblationConfig, ControlMode, TaskKind};
 use crate::live_emitter::LiveEmitter;
 pub use crate::neural_backend::{
     NeuralBackend, NeuralPerfCounters, NeuralRunOptions, compute_ensemble_disagreement,
 };
 use crate::neural_crafter::run_neural_crafter;
+pub use crate::neural_eval_score::{
+    CemScoreTerms, build_neural_latent_model, latent_progress_potential, point_in_exclusions,
+    push_cell_witness, sample_cem_sequences, score_cem_candidate, update_cem_probs,
+};
 use crate::neural_zendo::run_neural_zendo;
 use crate::telemetry::PilotRecord;
 use rand::RngCore;
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
-use smcts_core::types::CellId;
-use smcts_jepa::embed::l2_distance_sq;
-use smcts_jepa::{
-    ACTION_DIM, ExclusionBox, LatentVec, NEURAL_LATENT_DIM, blend_prior_anchor, evaluate_energy,
-    point_in_exclusion_padded,
-};
-use std::collections::BTreeMap;
+use smcts_jepa::{ACTION_DIM, ExclusionBox, LatentVec, NEURAL_LATENT_DIM, blend_prior_anchor};
 
 pub struct NeuralCemPlanInput<'a> {
     pub backend: &'a NeuralBackend<'a>,
@@ -33,6 +30,7 @@ pub struct NeuralCemPlanInput<'a> {
     pub hint_action: Option<usize>,
     pub denoiser_weight: f32,
     pub disagreement_threshold: f32,
+    pub potential_shaping: bool,
     pub budget: u32,
     pub horizon: usize,
     pub seed: u64,
@@ -47,13 +45,6 @@ pub struct NeuralCemResult {
     pub max_disagreement: f32,
     pub disagreement_stop: bool,
     pub samples_2d: Vec<[f32; 3]>,
-}
-
-#[must_use]
-pub fn point_in_exclusions(exclusions: &[ExclusionBox], z: &LatentVec) -> bool {
-    exclusions
-        .iter()
-        .any(|b| point_in_exclusion_padded(z, b, 0.0))
 }
 
 pub fn neural_cem_plan(
@@ -108,43 +99,32 @@ pub fn neural_cem_plan(
     }
     if inp.control_mode == ControlMode::NoEnergy {
         energy_cfg.manifold_weight = 0.0;
-        energy_cfg.repulse_weight = 0.0;
-        energy_cfg.conformal_radius = 0.0;
+        if !inp.potential_shaping {
+            energy_cfg.repulse_weight = 0.0;
+            energy_cfg.conformal_radius = 0.0;
+        }
     }
     let eff_mu = if inp.annealed {
         blend_prior_anchor(inp.mu_prior, inp.goal_anchor, 0.35)
     } else {
         *inp.mu_prior
     };
+    let phi_0 = latent_progress_potential(inp.z_curr);
     // Unified OOD threshold across ALL configs (no D1 p95 vs D2 p99 asymmetry).
     let norm_cap = ckpt.sigreg_stats.p99_norm.max(12.0);
     let den_w = inp.denoiser_weight.max(0.0);
 
     for _ in 0..iters {
-        let mut seqs: Vec<Vec<usize>> = Vec::with_capacity(samples);
-        for _ in 0..samples {
-            let mut seq = Vec::with_capacity(inp.horizon);
-            for step_p in &probs {
-                let u = ((rng.next_u64() >> 40) as f32) / 16_777_216.0;
-                let mut acc = 0.0f32;
-                let mut chosen = 0usize;
-                for (a, &p) in step_p.iter().enumerate() {
-                    acc += p;
-                    if u <= acc {
-                        chosen = a;
-                        break;
-                    }
-                }
-                seq.push(chosen);
-            }
-            seqs.push(seq);
-        }
+        let seqs = sample_cem_sequences(&probs, samples, &mut rng);
 
         let mut z_batch = vec![*inp.z_curr; samples];
         let mut rew_sums = vec![0.0f32; samples];
+        let mut step_rew_sums = vec![0.0f32; samples];
+        let mut phi_last = vec![phi_0; samples];
         let mut den_sums = vec![0.0f32; samples];
         let mut min_feas = vec![1.0f32; samples];
         let mut ood_flags = vec![false; samples];
+        let mut steps_taken = 0usize;
 
         for t in 0..inp.horizon {
             let step_acts: Vec<usize> = seqs.iter().map(|s| s[t]).collect();
@@ -152,6 +132,7 @@ pub fn neural_cem_plan(
                 inp.backend
                     .predict_batch_domain(&z_batch, &step_acts, inp.domain_id, perf)?;
             evals += preds.len();
+            steps_taken += 1;
 
             if inp.disagreement_threshold > 0.0 && !inp.ensemble.is_empty() {
                 let mut all_p = Vec::with_capacity(1 + inp.ensemble.len());
@@ -176,6 +157,8 @@ pub fn neural_cem_plan(
             for (i, pred) in preds.into_iter().enumerate() {
                 z_batch[i] = pred.z_next;
                 rew_sums[i] += pred.reward + 0.2 * pred.progress_readout;
+                step_rew_sums[i] += pred.reward;
+                phi_last[i] = pred.progress_readout;
                 den_sums[i] += pred.denoiser_penalty;
                 min_feas[i] = min_feas[i].min(pred.feasibility_prob);
                 let z_norm = z_batch[i].iter().map(|&v| v * v).sum::<f32>().sqrt();
@@ -196,25 +179,28 @@ pub fn neural_cem_plan(
                 ood_hits += 1;
             }
             let z_cell = ckpt.project_to_cell(&z_batch[i]);
-            let e = if inp.control_mode == ControlMode::NoEnergy {
-                0.0f32
-            } else {
-                evaluate_energy(
-                    &z_cell,
-                    &eff_mu,
-                    inp.goal_anchor,
-                    inp.exclusions,
-                    &energy_cfg,
-                )
-            };
             let den_term = if den_active {
                 den_sums[i] / mean_den
             } else {
                 0.0
             };
-            let score = e - 0.5 * rew_sums[i]
-                + den_w * den_term
-                + if min_feas[i] < 0.25 { 1.5 } else { 0.0 };
+            let score = score_cem_candidate(&CemScoreTerms {
+                z_cell: &z_cell,
+                eff_mu: &eff_mu,
+                goal_anchor: inp.goal_anchor,
+                exclusions: inp.exclusions,
+                energy_cfg: &energy_cfg,
+                control_mode: inp.control_mode,
+                potential_shaping: inp.potential_shaping,
+                rew_sum: rew_sums[i],
+                step_rew_sum: step_rew_sums[i],
+                phi_0,
+                phi_end: phi_last[i],
+                steps_taken,
+                den_w,
+                den_term,
+                min_feas: min_feas[i],
+            });
             if score < best_score {
                 best_score = score;
                 best_actions = seqs[i].clone();
@@ -234,16 +220,7 @@ pub fn neural_cem_plan(
             break;
         }
         let elite = (samples / 4).max(2);
-        for (t, prob_row) in probs.iter_mut().enumerate() {
-            let mut counts = [0.25f32; ACTION_DIM];
-            for &(_, idx, _, _) in scored.iter().take(elite) {
-                counts[seqs[idx][t] % ACTION_DIM] += 1.0;
-            }
-            let sum: f32 = counts.iter().sum();
-            for (slot, &c) in prob_row.iter_mut().zip(counts.iter()) {
-                *slot = c / sum;
-            }
-        }
+        update_cem_probs(&mut probs, &seqs, &scored, elite);
     }
 
     Ok(NeuralCemResult {
@@ -256,59 +233,6 @@ pub fn neural_cem_plan(
         disagreement_stop,
         samples_2d,
     })
-}
-
-pub fn push_cell_witness(
-    map: &mut BTreeMap<CellId, Vec<([f32; 24], bool)>>,
-    cell_id: CellId,
-    pt: [f32; 24],
-    ok: bool,
-) {
-    let entry = map.entry(cell_id).or_default();
-    if entry.len() >= 16 {
-        entry.remove(0);
-    }
-    entry.push((pt, ok));
-}
-
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn build_neural_latent_model(
-    z_neural: &[f32; NEURAL_LATENT_DIM],
-    z_cell: &LatentVec,
-    mu_prior: &LatentVec,
-    cem_res: &NeuralCemResult,
-    exclusions: &[ExclusionBox],
-    config: AblationConfig,
-    margin: f32,
-    ood_events: usize,
-) -> ContinuousLatentModel {
-    let ecfg = config.energy_config(margin);
-    let e_tot = evaluate_energy(
-        z_cell,
-        mu_prior,
-        Some(&cem_res.best_cell),
-        exclusions,
-        &ecfg,
-    );
-    let e_prior_cell = 0.5 * ecfg.manifold_weight.max(0.0) * l2_distance_sq(z_cell, mu_prior);
-    let z_norm = z_neural.iter().map(|&v| v * v).sum::<f32>().sqrt();
-    ContinuousLatentModel {
-        z_current_2d: [z_cell[0], z_cell[1]],
-        mu_prior_2d: [mu_prior[0], mu_prior[1]],
-        goal_anchor_2d: [cem_res.best_cell[0], cem_res.best_cell[1]],
-        cem_samples_2d: cem_res.samples_2d.clone(),
-        exclusions_2d: exclusions
-            .iter()
-            .map(|b| [b.lo[0], b.lo[1], b.hi[0], b.hi[1]])
-            .collect(),
-        e_prior: e_prior_cell,
-        e_repulse: (e_tot - e_prior_cell).max(0.0),
-        energy_norm: e_tot,
-        z_norm,
-        conformal_radius: margin,
-        ood_events,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
