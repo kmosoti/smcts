@@ -247,31 +247,43 @@ pub fn point_box_around(z: &LatentVec, half_width: f32) -> ([f32; LATENT_DIM], [
 }
 
 #[must_use]
-pub fn active_exclusions_from_core(
+pub fn active_exclusions_from_clauses(
     core: &SmctsCore,
+    clauses: &[smcts_core::types::Clause],
     registry: &CellRegistry,
     conformal_margin: f32,
 ) -> Vec<ExclusionBox> {
     let mut boxes = Vec::new();
     let mut seen_cells = std::collections::BTreeSet::new();
-    let collect_clause = |lits: &[smcts_core::types::Lit],
-                          seen: &mut std::collections::BTreeSet<smcts_core::types::CellId>,
-                          out: &mut Vec<ExclusionBox>| {
-        for &lit in lits {
-            if lit.is_neg()
-                && let Some(AtomKind::Cell(cid)) = core.arena().kind(lit.var())
-                && seen.insert(cid)
-                && let Some(cell) = registry.get(cid)
-            {
-                out.push(cell_to_exclusion_box(cell, conformal_margin));
+    for only_proved in [true, false] {
+        for c in clauses {
+            if c.exactness.is_proved() != only_proved {
+                continue;
+            }
+            for &lit in &c.lits {
+                if lit.is_neg()
+                    && let Some(AtomKind::Cell(cid)) = core.arena().kind(lit.var())
+                    && seen_cells.insert(cid)
+                    && let Some(cell) = registry.get(cid)
+                {
+                    boxes.push(cell_to_exclusion_box(cell, conformal_margin));
+                    if boxes.len() >= 6 {
+                        return boxes;
+                    }
+                }
             }
         }
-    };
-    for c in core.neg_core().clauses() {
-        collect_clause(&c.lits, &mut seen_cells, &mut boxes);
-    }
-    for (_, c) in core.neg_cache().iter() {
-        collect_clause(&c.lits, &mut seen_cells, &mut boxes);
     }
     boxes
+}
+
+#[must_use]
+pub fn active_exclusions_from_core(
+    core: &SmctsCore,
+    registry: &CellRegistry,
+    conformal_margin: f32,
+) -> Vec<ExclusionBox> {
+    let mut all: Vec<smcts_core::types::Clause> = core.neg_core().clauses().to_vec();
+    all.extend(core.neg_cache().iter().map(|(_, c)| c.clone()));
+    active_exclusions_from_clauses(core, &all, registry, conformal_margin)
 }

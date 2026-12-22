@@ -1,13 +1,92 @@
 use crate::config::AblationConfig;
-use crate::features::point_box_around;
+use crate::features::{active_exclusions_from_clauses, point_box_around};
 use smcts_bridge::{CegarOutcome, CellRegistry, HyperCell, classify_and_refine};
 use smcts_core::SmctsCore;
 use smcts_core::provenance::AtomKind;
-use smcts_core::types::{CellId, Exactness, Lit, Stage};
+use smcts_core::types::{ActionId, CellId, Exactness, Lit, Stage};
 use smcts_core::{BacktrackMode, Directive, Mode, Observation, RMinusMode};
 use smcts_jepa::embed::l2_distance;
-use smcts_jepa::{ExclusionBox, LatentVec};
+use smcts_jepa::{CemConfig, ExclusionBox, LatentVec};
 use std::time::Instant;
+
+pub struct RolloutContext {
+    pub exclusions: Vec<ExclusionBox>,
+    pub stale_budget_clauses: usize,
+    pub warm_start_hit: bool,
+    pub hint_action: Option<ActionId>,
+}
+
+pub fn parse_rollout_directive(
+    core: &SmctsCore,
+    registry: &CellRegistry,
+    directive: Directive,
+    margin: f32,
+    pending_mid_lit: Option<Lit>,
+) -> Result<Option<RolloutContext>, String> {
+    let Directive::RequestRollout {
+        clamped_lits,
+        excluded_clauses,
+        phase_hints,
+        ..
+    } = directive
+    else {
+        if matches!(directive, Directive::Done(_)) {
+            return Ok(None);
+        }
+        return Err("expected RequestRollout directive".to_string());
+    };
+
+    let exclusions = active_exclusions_from_clauses(core, &excluded_clauses, registry, margin);
+    let stale_budget_clauses = excluded_clauses
+        .iter()
+        .filter(|c| !c.exactness.is_proved())
+        .count();
+    let warm_start_hit = pending_mid_lit.is_some_and(|mid| clamped_lits.contains(&mid));
+    let hint_action = phase_hints.iter().find_map(|&(var, pol)| {
+        if pol && let Some(AtomKind::Action(_, aid)) = core.arena().kind(var) {
+            Some(aid)
+        } else {
+            None
+        }
+    });
+
+    Ok(Some(RolloutContext {
+        exclusions,
+        stale_budget_clauses,
+        warm_start_hit,
+        hint_action,
+    }))
+}
+
+#[must_use]
+pub fn cem_config_for_rollout(
+    ctx: &RolloutContext,
+    pending_mid_lit: Option<Lit>,
+    horizon: usize,
+    action_count: usize,
+) -> CemConfig {
+    let (mut samples, mut iterations) = match pending_mid_lit {
+        Some(_) if ctx.warm_start_hit => (4usize, 2usize),
+        Some(_) => (12usize, 4usize),
+        None => (8usize, 3usize),
+    };
+    if ctx.stale_budget_clauses > 0 {
+        samples = samples.saturating_add(4);
+        iterations = iterations.max(4);
+    }
+    CemConfig {
+        samples,
+        horizon,
+        iterations,
+        elite_frac: 0.25,
+        init_std: 0.42,
+        r_ood: 3.0,
+        goal_weight: 0.8,
+        goal_bandwidth: 0.6,
+        reward_weight: 0.15,
+        action_count: action_count.max(1),
+    }
+}
 
 pub fn find_or_alloc_query_cell(
     core: &mut SmctsCore,
@@ -47,9 +126,13 @@ pub fn sync_cell_lit(core: &mut SmctsCore, id: CellId) -> Lit {
 }
 
 #[must_use]
-pub fn is_cell_blocked(config: AblationConfig, exclusions: &[ExclusionBox], z: &LatentVec) -> bool {
-    !exclusions.is_empty()
-        && config.cegar_d_max() == 0
+pub fn is_cell_blocked(
+    config: AblationConfig,
+    exclusions: &[ExclusionBox],
+    q_cell: &HyperCell,
+    z: &LatentVec,
+) -> bool {
+    q_cell.depth >= config.cegar_d_max()
         && exclusions.iter().any(|b| {
             b.lo.iter()
                 .zip(b.hi.iter())
@@ -72,13 +155,12 @@ pub fn handle_refutation(
     config: AblationConfig,
     q_cell: &HyperCell,
     stage: Stage,
-    action_ids: &[smcts_core::types::ActionId],
+    action_ids: &[ActionId],
     z_good: &LatentVec,
     z_bad_raw: &LatentVec,
-    prev_clamped: &mut usize,
-    need_reground: &mut bool,
+    spurious_candidate: bool,
     symbolic_ns: &mut u64,
-) -> Result<(), String> {
+) -> Result<Option<Lit>, String> {
     let mut z_bad = *z_bad_raw;
     if l2_distance(&z_bad, z_good) < 1e-4 {
         z_bad[0] = (z_bad[0] + 0.35).clamp(0.0, 1.0);
@@ -103,19 +185,15 @@ pub fn handle_refutation(
         vec![sync_cell_lit(core, q_cell.id).negate()]
     };
 
+    let can_refine = spurious_candidate && q_cell.depth < config.cegar_d_max();
     let ref_dir = core
         .step(Observation::Refuted {
             conflict_lits,
             cell_id: Some(q_cell.id),
             exactness: Exactness::Proved,
-            spurious_candidate: true,
+            spurious_candidate: can_refine,
         })
         .map_err(|e| format!("core refute error: {e}"))?;
-
-    if let Some(mid_lit) = mid_lit_opt {
-        *prev_clamped = usize::from(core.provenance().eval_lit(mid_lit) == Some(true));
-        *need_reground = core.provenance().eval_lit(mid_lit).is_none();
-    }
 
     if let Directive::RequestRefine { cell_id, .. } = ref_dir {
         let left_id = registry.allocate_id();
@@ -162,7 +240,7 @@ pub fn handle_refutation(
         }
     }
     *symbolic_ns += t_ref.elapsed().as_nanos() as u64;
-    Ok(())
+    Ok(mid_lit_opt)
 }
 
 pub fn record_budget_timeout(

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod core_loop;
+pub mod crafter_path;
 pub mod crafter_plan;
 pub mod crafter_runner;
 pub mod features;

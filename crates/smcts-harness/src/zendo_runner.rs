@@ -1,11 +1,9 @@
 use crate::config::{AblationConfig, BUDGET_LADDER};
 use crate::core_loop::{
-    find_or_alloc_query_cell, handle_refutation, is_cell_blocked, push_residual,
-    record_budget_timeout, sync_cell_lit,
+    cem_config_for_rollout, find_or_alloc_query_cell, handle_refutation, is_cell_blocked,
+    parse_rollout_directive, push_residual, record_budget_timeout, sync_cell_lit,
 };
-use crate::features::{
-    active_exclusions_from_core, calibrate_conformal, zendo_goal_anchor, zendo_snapshot_to_features,
-};
+use crate::features::{calibrate_conformal, zendo_goal_anchor, zendo_snapshot_to_features};
 use crate::schemas::{zendo_action_schemas, zendo_fluent_specs};
 use crate::telemetry::PilotRecord;
 use smcts_bridge::CellRegistry;
@@ -14,7 +12,7 @@ use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{ActionId, FluentId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation};
-use smcts_jepa::{CemConfig, CemPlanner, EpsilonLevel, encode_zendo};
+use smcts_jepa::{CemPlanner, EpsilonLevel, encode_zendo};
 use smcts_verifier::{HypothesisVerdict, Koan, ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
 use std::time::Instant;
 
@@ -78,7 +76,6 @@ pub fn run_zendo_ladder(
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), FluentId(0)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
-
     let fluents = zendo_fluent_specs();
     let schemas = zendo_action_schemas();
 
@@ -87,8 +84,7 @@ pub fn run_zendo_ladder(
     let mut records = Vec::with_capacity(ladder.len());
     let mut total_iters = 0u32;
     let mut failed_attempts = 0u32;
-    let mut prev_clamped = 0usize;
-    let mut need_reground = false;
+    let mut pending_mid_lit: Option<Lit> = None;
 
     for (rung_idx, &rung_budget) in ladder.iter().enumerate() {
         if rung_idx > 0 {
@@ -109,34 +105,22 @@ pub fn run_zendo_ladder(
             let anchor = zendo_goal_anchor(&snap, &consistent);
 
             let t_sym = Instant::now();
-            let directive = core.poll_directive();
             let margin = calibrate_conformal(&residuals, 2, config.conformal_enabled());
-            let mut exclusions = active_exclusions_from_core(&core, &registry, margin);
-            if exclusions.len() > 6 {
-                let start = exclusions.len() - 6;
-                exclusions.drain(0..start);
-            }
+            let Some(rctx) = parse_rollout_directive(
+                &core,
+                &registry,
+                core.poll_directive(),
+                margin,
+                pending_mid_lit,
+            )?
+            else {
+                break;
+            };
             let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_curr, true);
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
-            let _clamped_count = match &directive {
-                Directive::RequestRollout { clamped_lits, .. } => clamped_lits.len(),
-                Directive::Done(_) => break,
-                _ => 0,
-            };
-
-            let cem_cfg = CemConfig {
-                samples: 8,
-                horizon: 2,
-                iterations: 3,
-                elite_frac: 0.25,
-                init_std: 0.42,
-                r_ood: 3.0,
-                goal_weight: 0.8,
-                goal_bandwidth: 0.6,
-                reward_weight: 0.15,
-                action_count: all_rules.len().max(1),
-            };
+            let cem_cfg = cem_config_for_rollout(&rctx, pending_mid_lit, 2, all_rules.len());
+            pending_mid_lit = None;
             let cem = CemPlanner::new(cem_cfg, config.energy_config(margin));
             let cem_seed = seed
                 .wrapping_mul(0x517c_c1b7)
@@ -145,32 +129,14 @@ pub fn run_zendo_ladder(
                 &z_curr,
                 &mu_prior,
                 Some(&anchor),
-                &exclusions,
+                &rctx.exclusions,
                 epsilon,
                 cem_seed,
             );
             predictor_evals += cem_out.predictor_step_evals;
             ood_events += cem_out.ood_events;
 
-            let has_stale_budget = core
-                .neg_cache()
-                .iter()
-                .any(|(_, c)| !c.exactness.is_proved());
-            if need_reground || has_stale_budget {
-                let re_out = cem.optimize(
-                    &z_curr,
-                    &mu_prior,
-                    Some(&anchor),
-                    &exclusions,
-                    epsilon,
-                    cem_seed ^ 0x5A5A,
-                );
-                predictor_evals += re_out.predictor_step_evals;
-                ood_events += re_out.ood_events;
-            }
-            need_reground = false;
-
-            let cell_blocked = is_cell_blocked(config, &exclusions, &z_curr);
+            let cell_blocked = is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_curr);
             let cem_idx = cem_out
                 .candidates
                 .first()
@@ -183,6 +149,10 @@ pub fn run_zendo_ladder(
                 ZendoProposal::SubmitRule(consistent[0])
             } else if cem_out.false_affordances_seen > 0 && (total_iters % 2 == 1) {
                 ZendoProposal::SubmitRule(consistent[cem_idx % consistent.len()])
+            } else if rctx.warm_start_hit && rctx.hint_action == Some(ActionId(0)) {
+                pick_splitting_koan(&consistent)
+                    .map(ZendoProposal::TestKoan)
+                    .unwrap_or_else(|| ZendoProposal::SubmitRule(consistent[0]))
             } else if let Some(koan) = pick_splitting_koan(&consistent) {
                 ZendoProposal::TestKoan(koan)
             } else {
@@ -194,16 +164,22 @@ pub fn run_zendo_ladder(
             let hist_var = core.register_atom(AtomKind::Fluent(st, FluentId(1)));
             let action_ids = match &proposal {
                 ZendoProposal::TestKoan(_) => vec![ActionId(0), ActionId(1)],
-                ZendoProposal::SubmitRule(_) => vec![ActionId(0), ActionId(1), ActionId(0)],
+                ZendoProposal::SubmitRule(rule) => {
+                    let r_idx = all_rules.iter().position(|r| r == rule).unwrap_or(0) as u16;
+                    vec![ActionId(0), ActionId(1), ActionId(10 + r_idx)]
+                }
             };
             for (idx, &aid) in action_ids.iter().enumerate() {
                 core.register_atom(AtomKind::Action(Stage(st.0 + idx as u16), aid));
             }
             let _ = sync_cell_lit(&mut core, q_cell.id);
+            let step_bytes = snap.step.to_le_bytes();
+            let cons_bytes = (consistent.len() as u16).to_le_bytes();
+            let bp_bytes = epsilon.basis_points().to_le_bytes();
             let pkey = PhaseKey::from_bytes(
-                &[snap.step as u8, consistent.len() as u8],
+                &[step_bytes[0], step_bytes[1], cons_bytes[0], cons_bytes[1]],
                 &[family as u8],
-                &[epsilon.basis_points() as u8],
+                &bp_bytes,
             );
             let seg_fluents = if total_iters == 1 {
                 fluents.clone()
@@ -236,14 +212,14 @@ pub fn run_zendo_ladder(
             }
 
             verifier_calls += 1;
-            let (verified_ok, solved_now) = match proposal {
+            let (verified_ok, solved_now, spurious_fail) = match proposal {
                 ZendoProposal::TestKoan(koan) => {
                     let seg = env.verify_segment(None, std::slice::from_ref(&koan));
                     if seg.ok && !cell_blocked {
                         let _ = env.test_koan(koan);
-                        (true, false)
+                        (true, false, false)
                     } else {
-                        (false, false)
+                        (false, false, true)
                     }
                 }
                 ZendoProposal::SubmitRule(rule) => {
@@ -254,11 +230,11 @@ pub fn run_zendo_ladder(
                         push_residual(&mut residuals, &cand.terminal_z, &z_after);
                     }
                     if cell_blocked {
-                        (false, false)
+                        (false, false, true)
                     } else {
                         match env.submit_hypothesis(rule) {
-                            HypothesisVerdict::Accepted => (true, true),
-                            HypothesisVerdict::Refuted { .. } => (false, false),
+                            HypothesisVerdict::Accepted => (true, true, false),
+                            HypothesisVerdict::Refuted { .. } => (false, false, false),
                         }
                     }
                 }
@@ -287,7 +263,7 @@ pub fn run_zendo_ladder(
                 let z_good = encode_zendo(&zendo_snapshot_to_features(&post_snap, &post_cons));
                 let mut z_bad = z_curr;
                 z_bad[22] = (z_bad[22] + 0.35).clamp(0.0, 1.0);
-                handle_refutation(
+                pending_mid_lit = handle_refutation(
                     &mut core,
                     &mut registry,
                     config,
@@ -296,8 +272,7 @@ pub fn run_zendo_ladder(
                     &action_ids,
                     &z_good,
                     &z_bad,
-                    &mut prev_clamped,
-                    &mut need_reground,
+                    spurious_fail,
                     &mut symbolic_ns,
                 )?;
             }
