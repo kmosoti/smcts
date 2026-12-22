@@ -136,7 +136,7 @@ pub fn run_neural_crafter(
                     domain_id: DOMAIN_CRAFTER,
                     z_curr: &z_neural,
                     mu_prior: &mu_prior,
-                    goal_anchor: Some(&goal_anchor),
+                    goal_anchor: config.r_plus_clamping().then_some(&goal_anchor),
                     exclusions: &rctx.exclusions,
                     cfg: config,
                     conformal_r: margin,

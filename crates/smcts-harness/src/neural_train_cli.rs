@@ -6,15 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "neural-burn")]
-fn load_samples_with_meta(
-    path: &Path,
-) -> Result<
-    (
-        Vec<smcts_jepa::neural_train::TrainSample>,
-        Vec<(u64, u16, u8)>,
-    ),
-    String,
-> {
+type LoadedSplit = (
+    Vec<smcts_jepa::neural_train::TrainSample>,
+    Vec<(u64, u16, u8)>,
+);
+
+#[cfg(feature = "neural-burn")]
+fn load_samples_with_meta(path: &Path) -> Result<LoadedSplit, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut out = Vec::new();
     let mut meta = Vec::new();
@@ -135,6 +133,11 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| format!("write ckpt: {e}"))?;
     let rjson = serde_json::to_string_pretty(&report).map_err(|e| format!("serialize rep: {e}"))?;
+    if let Some(p) = report_out.parent()
+        && !p.as_os_str().is_empty()
+    {
+        fs::create_dir_all(p).map_err(|e| format!("create report dir: {e}"))?;
+    }
     fs::write(&report_out, &rjson).map_err(|e| format!("write report: {e}"))?;
     println!("{rjson}");
     Ok(())

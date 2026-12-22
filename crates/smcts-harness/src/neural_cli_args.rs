@@ -9,6 +9,7 @@ pub struct NeuralPilotArgs {
     pub live_dir: Option<PathBuf>,
     pub spindle_socket: Option<PathBuf>,
     pub seeds: usize,
+    pub base_seed: u64,
     pub max_budget: u32,
     pub use_cuda: bool,
     pub include_controls: bool,
@@ -26,6 +27,7 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
         live_dir: None,
         spindle_socket: None,
         seeds: 6,
+        base_seed: 0,
         max_budget: 256,
         use_cuda: false,
         include_controls: false,
@@ -58,6 +60,9 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
             "--live-dir" => parsed.live_dir = Some(PathBuf::from(next_v(&mut i)?)),
             "--spindle-socket" => parsed.spindle_socket = Some(PathBuf::from(next_v(&mut i)?)),
             "--seeds" => parsed.seeds = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
+            "--base-seed" => {
+                parsed.base_seed = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
             "--max-budget" => {
                 parsed.max_budget = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
             }
