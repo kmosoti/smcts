@@ -124,7 +124,7 @@ fn write_split(
                 cloned.episode_id = new_ep;
                 extra.push(cloned);
             }
-            if (r.env == "crafter" && r.action >= 7 && r.feasible) || r.progress >= 0.25 {
+            if r.env == "crafter" && ((r.action >= 7 && r.feasible) || r.progress >= 0.25) {
                 rare_eps.insert(r.episode_id);
             }
         }

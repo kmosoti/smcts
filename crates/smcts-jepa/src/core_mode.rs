@@ -81,12 +81,12 @@ pub fn compute_progress_weight(reward: f32, progress: f32, boost: f32) -> f32 {
         return 1.0;
     }
     let rew = if reward.is_finite() {
-        reward.max(0.0)
+        reward.abs()
     } else {
         0.0
     };
     let prog = if progress.is_finite() {
-        progress.max(0.0)
+        progress.abs()
     } else {
         0.0
     };
