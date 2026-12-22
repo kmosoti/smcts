@@ -39,7 +39,7 @@ jobs:
           prefix-key: smcts-ci
           save-if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' }}
 
-      - name: Run pure-Rust xtask CI
+      - name: Run pure-Rust xtask CI (including neural-burn checks)
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: cargo run --package xtask --locked -- verify
