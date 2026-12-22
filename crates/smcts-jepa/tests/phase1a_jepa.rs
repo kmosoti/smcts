@@ -125,6 +125,7 @@ fn burn_multistep_rollout_and_film_mode_reduce_loss() {
         lambda_denoiser: 0.1,
         lambda_radial_tail: 0.05,
         core_mode: CoreMode::Modulated,
+        ..Phase1aTrainOpts::default()
     };
     let doms: Vec<u8> = meta.iter().map(|&(_, _, d)| d).collect();
     let (ckpt, rep) = train_and_calibrate_phase1a(

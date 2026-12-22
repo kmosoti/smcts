@@ -7,7 +7,9 @@ use smcts_harness::config::AblationConfig;
 use smcts_harness::core_loop::handle_refutation_at_step;
 use smcts_harness::report::{HypothesisStatus, generate_report};
 use smcts_harness::telemetry::PilotRecord;
-use smcts_harness::zendo_policy::select_zendo_step;
+use smcts_harness::zendo_policy::{
+    ZENDO_EXP_KOAN_ACTION_BASE, ZENDO_RULE_ACTION_BASE, select_zendo_step,
+};
 use smcts_verifier::{ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
 
 fn mk_rec(cfg: &str, task: &str, budget: u32, seed: u64, solved: bool) -> PilotRecord {
@@ -114,7 +116,7 @@ fn zendo_policy_maps_all_66_rules_uniformly_without_modulo_bias() {
     let all_rules = ZendoRule::all_rules();
     assert_eq!(all_rules.len(), 66);
     let mut counts = vec![0usize; all_rules.len()];
-    let mut abstains = 0usize;
+    let mut koan_exps = 0usize;
     for a0 in 0..17usize {
         for a1 in 0..17usize {
             let mut env = ZendoEnv::new(ZendoConfig {
@@ -123,7 +125,7 @@ fn zendo_policy_maps_all_66_rules_uniformly_without_modulo_bias() {
                 max_steps: 16,
             });
             let mut vc = 0usize;
-            let (aids, _, _, _) = select_zendo_step(
+            let (aids, ok, _, _) = select_zendo_step(
                 &mut env,
                 &all_rules,
                 &all_rules,
@@ -132,14 +134,22 @@ fn zendo_policy_maps_all_66_rules_uniformly_without_modulo_bias() {
                 false,
                 &mut vc,
             );
-            if aids[0].0 >= 10 {
-                counts[(aids[0].0 - 10) as usize] += 1;
+            assert_eq!(vc, 1, "every non-blocked slot must call the verifier once");
+            if aids[0].0 >= ZENDO_RULE_ACTION_BASE {
+                counts[(aids[0].0 - ZENDO_RULE_ACTION_BASE) as usize] += 1;
             } else {
-                abstains += 1;
+                assert!(
+                    (ZENDO_EXP_KOAN_ACTION_BASE..ZENDO_EXP_KOAN_ACTION_BASE + 25)
+                        .contains(&aids[0].0),
+                    "unexpected koan ActionId {:?}",
+                    aids[0]
+                );
+                assert!(ok, "synthesized koan must be accepted by ZendoEnv");
+                koan_exps += 1;
             }
         }
     }
-    assert_eq!(abstains, 25);
+    assert_eq!(koan_exps, 25);
     assert!(
         counts.iter().all(|&c| c == 4),
         "expected exact 4 slots per rule, got {counts:?}"
