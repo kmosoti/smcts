@@ -1,9 +1,20 @@
 pub mod cem;
+pub mod checkpoint;
 pub mod embed;
 pub mod energy;
+#[cfg(feature = "neural-burn")]
+pub mod neural_burn;
+#[cfg(feature = "neural-burn")]
+pub mod neural_train;
+pub mod sigreg;
 pub mod world_model;
 
 pub use cem::{CemCandidate, CemConfig, CemOutcome, CemPlanner};
+pub use checkpoint::{
+    ACTION_DIM, JepaCheckpoint, NEURAL_CKPT_SCHEMA, NEURAL_LATENT_DIM, NeuralArchConfig,
+    NeuralStepOutput, OBS_INPUT_DIM, SigRegNormStats, fit_orthogonal_projector, pack_obs_input,
+    sigreg_diagnostics_from_latents,
+};
 pub use embed::{
     CrafterFeatures, LATENT_DIM, LatentVec, ZendoFeatures, encode_crafter, encode_zendo,
 };

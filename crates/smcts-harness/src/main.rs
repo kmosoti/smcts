@@ -1,5 +1,6 @@
 use smcts_harness::config::{AblationConfig, EnvKind, RunSpec, TaskKind};
 use smcts_harness::harvest::{parse_harvest_args, run_harvest};
+use smcts_harness::neural_cli::{cmd_neural_pilot, cmd_train_jepa};
 use smcts_harness::pilot::{PilotOptions, run_pilot_with_options, run_single_with_spindle};
 use smcts_harness::report::{
     DEFAULT_N_BOOT, generate_report, load_records_from_dir, write_report_json,
@@ -270,8 +271,10 @@ fn run_cli() -> Result<(), String> {
         "report" => cmd_report(rest),
         "watch" => cmd_watch(rest),
         "harvest" => cmd_harvest(rest),
+        "train-jepa" => cmd_train_jepa(rest),
+        "neural-pilot" => cmd_neural_pilot(rest),
         other => Err(format!(
-            "unknown subcommand `{other}`; expected run|pilot|report|watch|harvest"
+            "unknown subcommand `{other}`; expected run|pilot|report|watch|harvest|train-jepa|neural-pilot"
         )),
     }
 }
