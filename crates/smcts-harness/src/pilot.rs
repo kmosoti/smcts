@@ -1,16 +1,21 @@
-use crate::a2ui::bootstrap_frame;
+use crate::a2ui::PilotStreamModel;
 use crate::config::{AblationConfig, BUDGET_LADDER, EPSILON_LEVELS, RunSpec, TaskKind};
 use crate::crafter_runner::run_crafter_ladder_live;
 use crate::live_emitter::LiveEmitter;
+use crate::pilot_live::{
+    emit_pilot_episode_spindle, emit_pilot_finish_spindle, emit_pilot_progress,
+    emit_single_spindle, emit_single_spindle_error, load_resumed_state, open_mirrored_writer,
+    solve_rates,
+};
 use crate::spindle::{SpindleSink, resolve_spindle_socket};
-use crate::telemetry::{PilotRecord, ResumeKey, load_valid_jsonl_for_resume, record_resume_key};
+use crate::telemetry::{PilotRecord, record_resume_key};
 use crate::zendo_runner::run_zendo_ladder_live;
 use serde::{Deserialize, Serialize};
 use smcts_jepa::EpsilonLevel;
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct PilotOptions {
@@ -101,7 +106,14 @@ pub fn run_single_with_spindle(
     };
     let sock = resolve_spindle_socket(spindle_socket);
     let mut spindle = SpindleSink::connect(sock.as_deref());
-    let ladder = run_single_ladder_live(
+    let run_id = format!(
+        "{}-{}-{}",
+        spec.task.env().as_str(),
+        spec.task.as_str(),
+        spec.seed
+    );
+    let t0 = Instant::now();
+    let ladder = match run_single_ladder_live(
         spec.task,
         spec.config,
         spec.epsilon,
@@ -109,21 +121,20 @@ pub fn run_single_with_spindle(
         spec.seed,
         emitter.as_mut(),
         step_delay_ms,
-    )?;
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            let duration_ns = t0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            emit_single_spindle_error(&mut spindle, &run_id, duration_ns);
+            return Err(e);
+        }
+    };
+    let duration_ns = t0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
     let rec = ladder
         .into_iter()
         .last()
         .ok_or_else(|| "empty ladder output".to_string())?;
-    if spindle.is_active() {
-        let val = serde_json::to_value(&rec).unwrap_or_default();
-        spindle.record_json_log("smcts-harness", "info", val.clone());
-        spindle.record_agent_run(
-            &format!("{}-{}-{}", rec.env, rec.task, rec.seed),
-            if rec.solved { "solved" } else { "unsolved" },
-            val,
-        );
-        spindle.finish();
-    }
+    emit_single_spindle(&mut spindle, &rec, duration_ns);
     Ok(rec)
 }
 
@@ -144,49 +155,23 @@ pub fn run_pilot_with_options(
     resume: bool,
     spindle_socket: Option<&Path>,
 ) -> Result<PilotSummary, String> {
+    let pilot_start = Instant::now();
     let seeds = opts.seeds.max(1);
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("create out dir {}: {e}", opts.out_dir.display()))?;
     let pilot_path = opts.out_dir.join("pilot.jsonl");
 
-    let expected_rungs: Vec<u32> = {
-        let mut r: Vec<u32> = BUDGET_LADDER
-            .iter()
-            .copied()
-            .filter(|&b| b <= opts.max_budget)
-            .collect();
-        if r.is_empty() {
-            r.push(opts.max_budget);
-        }
-        r
-    };
+    let mut expected_rungs: Vec<u32> = BUDGET_LADDER
+        .iter()
+        .copied()
+        .filter(|&b| b <= opts.max_budget)
+        .collect();
+    if expected_rungs.is_empty() {
+        expected_rungs.push(opts.max_budget);
+    }
     let final_rung = *expected_rungs.last().unwrap_or(&opts.max_budget);
 
-    let mut completed_keys: BTreeSet<ResumeKey> = BTreeSet::new();
-    let mut cfg_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut solved_total = 0usize;
-    let mut completed = 0usize;
-    let mut total_records = 0usize;
-
-    if resume {
-        let existing = load_valid_jsonl_for_resume(&pilot_path)?;
-        total_records = existing.len();
-        for rec in &existing {
-            completed_keys.insert(record_resume_key(rec));
-            if rec.budget == final_rung {
-                completed += 1;
-                if rec.solved {
-                    solved_total += 1;
-                }
-                let entry = cfg_counts.entry(rec.config.clone()).or_insert((0, 0));
-                entry.0 += 1;
-                if rec.solved {
-                    entry.1 += 1;
-                }
-            }
-        }
-    }
-
+    let mut state = load_resumed_state(&pilot_path, resume, final_rung)?;
     let file = if resume {
         OpenOptions::new()
             .create(true)
@@ -197,16 +182,35 @@ pub fn run_pilot_with_options(
         File::create(&pilot_path).map_err(|e| format!("create {}: {e}", pilot_path.display()))?
     };
     let mut writer = BufWriter::new(file);
+    let mut mirror_writer = open_mirrored_writer(live_dir, &opts.out_dir, resume, &state.existing)?;
 
     let mut emitter = match live_dir {
         Some(dir) => Some(LiveEmitter::new(dir)?),
         None => None,
     };
-    let sock = resolve_spindle_socket(spindle_socket);
-    let mut spindle = SpindleSink::connect(sock.as_deref());
     let total_runs =
         TaskKind::all_tasks().len() * AblationConfig::ALL.len() * EPSILON_LEVELS.len() * seeds;
+    if let Some(em) = emitter.as_mut() {
+        em.set_pilot_overlay(Some(PilotStreamModel {
+            completed_runs: state.completed,
+            total_runs,
+            current_label: if resume {
+                "resuming pilot".to_string()
+            } else {
+                "starting pilot".to_string()
+            },
+            current_config: "A3".to_string(),
+            current_epsilon: 0.0,
+            solved_count: state.solved_total,
+            solve_rate_by_config: solve_rates(&state.cfg_counts),
+            recent_events: Vec::new(),
+        }));
+    }
+
+    let sock = resolve_spindle_socket(spindle_socket);
+    let mut spindle = SpindleSink::connect(sock.as_deref());
     let mut recent_events = Vec::new();
+    let mut emitted_any_episode = false;
 
     if spindle.is_active() {
         let evt = if resume {
@@ -218,8 +222,8 @@ pub fn run_pilot_with_options(
             evt,
             serde_json::json!({
                 "total_episodes": total_runs,
-                "resumed_episodes": completed,
-                "existing_records": total_records,
+                "resumed_episodes": state.completed,
+                "existing_records": state.total_records,
             }),
         );
     }
@@ -229,7 +233,7 @@ pub fn run_pilot_with_options(
             for epsilon in EPSILON_LEVELS {
                 for seed in 0..(seeds as u64) {
                     let all_present = expected_rungs.iter().all(|&b| {
-                        completed_keys.contains(&(
+                        state.completed_keys.contains(&(
                             task.env().as_str().to_string(),
                             task.as_str().to_string(),
                             seed,
@@ -242,7 +246,16 @@ pub fn run_pilot_with_options(
                         continue;
                     }
 
-                    let emit_episode = emitter.as_mut().filter(|_| completed.is_multiple_of(8));
+                    let should_emit_steps = emitter.is_some()
+                        && (!emitted_any_episode
+                            || state.completed.is_multiple_of(8)
+                            || state.completed + 1 == total_runs);
+                    let emit_episode = if should_emit_steps {
+                        emitted_any_episode = true;
+                        emitter.as_mut()
+                    } else {
+                        None
+                    };
                     let recs = run_single_ladder_live(
                         task,
                         config,
@@ -253,70 +266,55 @@ pub fn run_pilot_with_options(
                         0,
                     )?;
                     for rec in &recs {
-                        let key = record_resume_key(rec);
-                        if completed_keys.insert(key) {
+                        if state.completed_keys.insert(record_resume_key(rec)) {
                             let line = serde_json::to_string(rec)
                                 .map_err(|e| format!("serialize record: {e}"))?;
                             writeln!(writer, "{line}")
                                 .map_err(|e| format!("write {}: {e}", pilot_path.display()))?;
-                            total_records += 1;
+                            if let Some((mp, mw)) = mirror_writer.as_mut() {
+                                writeln!(mw, "{line}")
+                                    .map_err(|e| format!("write mirror {}: {e}", mp.display()))?;
+                            }
+                            state.total_records += 1;
                         }
                     }
                     writer
                         .flush()
                         .map_err(|e| format!("flush {}: {e}", pilot_path.display()))?;
+                    if let Some((mp, mw)) = mirror_writer.as_mut() {
+                        mw.flush()
+                            .map_err(|e| format!("flush mirror {}: {e}", mp.display()))?;
+                    }
 
-                    completed += 1;
+                    state.completed += 1;
                     if let Some(last) = recs.last() {
                         if last.solved {
-                            solved_total += 1;
+                            state.solved_total += 1;
                         }
-                        let entry = cfg_counts.entry(last.config.clone()).or_insert((0, 0));
+                        let entry = state
+                            .cfg_counts
+                            .entry(last.config.clone())
+                            .or_insert((0, 0));
                         entry.0 += 1;
                         if last.solved {
                             entry.1 += 1;
                         }
-                        if spindle.is_active() {
-                            spindle.record_json_log(
-                                "smcts-pilot",
-                                "info",
-                                serde_json::to_value(last).unwrap_or_default(),
-                            );
-                        }
+                        emit_pilot_episode_spindle(
+                            &mut spindle,
+                            last,
+                            state.completed,
+                            state.solved_total,
+                        );
                         if let Some(em) = emitter.as_mut() {
-                            let label = format!(
-                                "{}/{} {} eps={} seed={} solved={}",
-                                last.env,
-                                last.task,
-                                last.config,
-                                last.epsilon,
-                                last.seed,
-                                last.solved
+                            emit_pilot_progress(
+                                em,
+                                last,
+                                state.completed,
+                                total_runs,
+                                state.solved_total,
+                                &state.cfg_counts,
+                                &mut recent_events,
                             );
-                            recent_events.push(label.clone());
-                            if recent_events.len() > 24 {
-                                recent_events.remove(0);
-                            }
-                            let mut frame = bootstrap_frame();
-                            frame.data_model.pilot_stream.completed_runs = completed;
-                            frame.data_model.pilot_stream.total_runs = total_runs;
-                            frame.data_model.pilot_stream.current_label = label;
-                            frame.data_model.pilot_stream.current_config = last.config.clone();
-                            frame.data_model.pilot_stream.current_epsilon = last.epsilon;
-                            frame.data_model.pilot_stream.solved_count = solved_total;
-                            frame.data_model.pilot_stream.solve_rate_by_config = cfg_counts
-                                .iter()
-                                .map(|(k, &(n, ok))| (k.clone(), ok as f64 / n.max(1) as f64))
-                                .collect();
-                            frame.data_model.pilot_stream.recent_events = recent_events.clone();
-                            let _ = em.emit_frame(
-                                "pilot_progress",
-                                &mut frame,
-                                serde_json::json!({"completed": completed, "total": total_runs, "last": last}),
-                            );
-                            if let Ok(line) = serde_json::to_string(last) {
-                                println!("{line}");
-                            }
                         }
                     }
                 }
@@ -324,18 +322,20 @@ pub fn run_pilot_with_options(
         }
     }
 
-    if spindle.is_active() {
-        spindle.record_agent_run(
-            "pilot",
-            "completed",
-            serde_json::json!({"records_written": total_records, "solved_episodes": solved_total}),
-        );
-        spindle.finish();
-    }
+    let duration_ns = pilot_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+    emit_pilot_finish_spindle(
+        &mut spindle,
+        state.total_records,
+        state.solved_total,
+        state.completed,
+        seeds,
+        opts.max_budget,
+        duration_ns,
+    );
 
     let p_str = pilot_path.display().to_string();
     Ok(PilotSummary {
-        records_written: total_records,
+        records_written: state.total_records,
         crafter_file: p_str.clone(),
         zendo_file: p_str,
     })
