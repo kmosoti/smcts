@@ -37,3 +37,15 @@ For each primary comparison at each `epsilon`:
 - **`supported`:** `ci_low > 0.0`.
 - **`falsified`:** `ci_high < 0.0`.
 - **`inconclusive`:** `ci_low <= 0.0 <= ci_high`.
+
+---
+
+## Preregistered Phase 1 Neural Hypotheses (`M1` / Epic `E7`)
+
+Registered prior to harvesting Phase 1 datasets or training any neural JEPA checkpoint. All evaluations use the trained Burn `0.22.1` SIGReg neural JEPA on `g15-01` CUDA `sm_86` (same `N_boot = 2000` paired bootstrap 95% CIs, compute-matched by `predictor_step_evals`):
+
+- **`G12` (SIGReg Manifold Norm Audit).** On sealed `d_cal.jsonl`, measure empirical `||z||_2` distribution and 1D random-projection Epps-Pulley normality statistic. Verify whether `0.5 ||z||_2^2` acts as an integrable in-distribution prior without bimodal collapse.
+- **`H1-neural` (`R+` Clamping Under Learned Dynamics).** Under real neural rollout drift (`H_safe = 5`), `A3` (`R+` clamping) achieves `ci_low(solve(A3) - solve(B0)) > 0.0` on multi-step Crafter (`StonePickaxe`, `IronPickaxe`, `SurvivalHazard`) and Zendo tasks at matched neural forward passes.
+- **`H2-neural` (`ChronoBT` + `PhaseSaving` Avoidance of `A2` Inversion).** Under real neural prediction errors, `A3` achieves `ci_low(evals(A2) - evals(A3)) > 0.0` (avoiding the Phase 0 `A2` compute inversion) and `ci_low(evals(A1) - evals(A3)) > 0.0` without losing solve rate.
+- **`H3-entangled` (Hysteresis-Gated CEGAR Under Entangled Neural Latents).** With `CegarPolicy` hysteresis (`min_pos >= 2`, `min_neg >= 2`, `min_separation_ratio >= 0.15`), compare `C2` (`D_max = 4`) vs. `C1` (`D_max = 0`) over learned neural `R^64 -> R^24` cells. Falsified if `C2` still fails to improve `delta_solve` or increases core-clause fragmentation even when learned cells exhibit mixed-witness entanglement.
+- **`H4-pareto` (Budget-Annealed Grounded `I5` vs. Unanchored `D1` & Fixed `D2`).** Compare annealed grounded repulsion (`D2-annealed`) against unanchored `D1` and fixed-margin `D2`. Supported if `D2-annealed` retains `ci_low(ood(D1) - ood(D2-annealed)) > 0.0` while closing at least half of the Phase 0 `delta_solve` gap to `D1` on `IronPickaxe` and `StonePickaxe`.
