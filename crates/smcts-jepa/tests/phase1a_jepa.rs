@@ -145,3 +145,20 @@ fn burn_multistep_rollout_and_film_mode_reduce_loss() {
     assert!(ckpt.d_cal_linf_quantile.is_finite());
     assert!(rep.final_loss < rep.initial_loss);
 }
+
+#[cfg(feature = "neural-burn")]
+#[test]
+fn build_rollout_sequences_deduplicates_repeated_steps() {
+    let meta = vec![
+        (1u64, 0u16, 0u8),
+        (1, 0, 0),
+        (1, 1, 0),
+        (1, 1, 0),
+        (1, 2, 0),
+        (1, 3, 0),
+        (1, 4, 0),
+    ];
+    let seqs = smcts_jepa::train_rollout::build_rollout_sequences(&meta, 5);
+    assert_eq!(seqs.len(), 1);
+    assert_eq!(seqs[0].len(), 5);
+}

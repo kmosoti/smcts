@@ -192,19 +192,20 @@ fn cdcl_core_matches_varisat_across_80_distinct_seeded_formulas() {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
+    let mut total_core_clauses = 0usize;
+    let mut unsat_halted = 0usize;
     for fid in 0..80u64 {
         let mut core = SmctsCore::new(CoreConfig::a3());
-        let vars: Vec<_> = (0..6)
-            .map(|i| core.register_atom(AtomKind::Fluent(Stage(0), FluentId(i))))
+        let acts: Vec<_> = (0..6u16)
+            .map(|i| core.register_atom(AtomKind::Action(Stage(0), ActionId(i))))
             .collect();
         let mut cnf = CnfFormula::new();
         let n_clauses = 8 + (next_u() % 10) as usize;
         for _ in 0..n_clauses {
             let mut lits = Vec::new();
             for _ in 0..3 {
-                let v = vars[(next_u() as usize) % vars.len()];
-                let pol = next_u() & 1 == 0;
-                lits.push(Lit::new(v, pol));
+                let v = acts[(next_u() as usize) % acts.len()];
+                lits.push(Lit::new(v, next_u() & 1 == 0));
             }
             let vl: Vec<VLit> = lits
                 .iter()
@@ -213,26 +214,79 @@ fn cdcl_core_matches_varisat_across_80_distinct_seeded_formulas() {
             cnf.add_clause(&vl);
             let _ = core.add_problem_clause(Clause::proved(lits, 2));
         }
+        // Drive the CDCL core with decisions & proved conflict cuts so neg_core is exercised.
+        let mut step_a = 0usize;
+        for _ in 0..16 {
+            if matches!(core.mode(), Mode::Halt(_)) {
+                break;
+            }
+            match core.poll_directive() {
+                Directive::RequestRollout { .. } => {
+                    let aid = ActionId((step_a % acts.len()) as u16);
+                    step_a += 1;
+                    let _ = core.step(Observation::CandidateProposed {
+                        actions: vec![aid],
+                        cells: vec![],
+                        segment_fluents: vec![],
+                        segment_actions: vec![],
+                        goal_lits: vec![],
+                        phase_key: PhaseKey::new(fid, step_a as u64, 0),
+                    });
+                }
+                Directive::RequestVerify { .. } => {
+                    let pick = (next_u() as usize) % acts.len();
+                    let lits = vec![Lit::neg(acts[pick])];
+                    let vl: Vec<VLit> = lits
+                        .iter()
+                        .map(|l| VLit::from_var(VVar::from_index(l.var().index()), l.is_pos()))
+                        .collect();
+                    cnf.add_clause(&vl);
+                    let _ = core.step(Observation::Refuted {
+                        conflict_lits: lits,
+                        cell_id: None,
+                        exactness: Exactness::Proved,
+                        spurious_candidate: false,
+                    });
+                }
+                Directive::RequestRefine { cell_id, .. } => {
+                    let _ = core.step(Observation::RefinedCells {
+                        parent_cell: cell_id,
+                        child_cells: vec![],
+                        resolved: true,
+                        refutation_lits: None,
+                        exactness: Exactness::Proved,
+                    });
+                }
+                Directive::Done(_) => break,
+            }
+        }
+        total_core_clauses += core.neg_core().clauses().len();
         let mut solver = Solver::new();
         solver.add_formula(&cnf);
         let sat = solver.solve().expect("varisat");
-        if !sat {
-            // If formula is UNSAT, every proved core clause learned must remain entailed by cnf.
-            for c in core.neg_core().clauses() {
-                let mut chk = Solver::new();
-                chk.add_formula(&cnf);
-                for &l in &c.lits {
-                    let nl = l.negate();
-                    chk.add_clause(&[VLit::from_var(
-                        VVar::from_index(nl.var().index()),
-                        nl.is_pos(),
-                    )]);
-                }
-                assert!(
-                    !chk.solve().expect("entailment"),
-                    "unsound core clause on formula {fid}"
-                );
+        if matches!(core.mode(), Mode::Halt(HaltReason::UnsatProved)) {
+            unsat_halted += 1;
+            assert!(!sat, "core claimed UnsatProved on SAT formula {fid}");
+        }
+        // Every proved core clause must be entailed by `cnf`, whether SAT or UNSAT.
+        for c in core.neg_core().clauses() {
+            let mut chk = Solver::new();
+            chk.add_formula(&cnf);
+            for &l in &c.lits {
+                let nl = l.negate();
+                chk.add_clause(&[VLit::from_var(
+                    VVar::from_index(nl.var().index()),
+                    nl.is_pos(),
+                )]);
             }
+            assert!(
+                !chk.solve().expect("entailment"),
+                "unsound core clause on formula {fid}: {c:?}"
+            );
         }
     }
+    assert!(
+        total_core_clauses > 0 && unsat_halted > 0,
+        "test must exercise learned core clauses ({total_core_clauses}) and UNSAT proofs ({unsat_halted})"
+    );
 }

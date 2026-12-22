@@ -259,5 +259,15 @@ fn neural_runners_work_without_oracle_and_harvest_preserves_domain_and_rules() {
             .filter(|r| r.domain_id == 1)
             .any(|r| r.rule_index.is_some())
     );
+    // Rebalanced records must never collide on (episode_id, step).
+    let mut seen_ep_step = std::collections::BTreeSet::new();
+    for r in &recs {
+        assert!(
+            seen_ep_step.insert((r.episode_id, r.step)),
+            "duplicate (episode_id, step) = ({}, {}) after rebalance",
+            r.episode_id,
+            r.step
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
