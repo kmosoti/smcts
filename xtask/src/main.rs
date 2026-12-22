@@ -1,4 +1,5 @@
 mod arch;
+mod ledger;
 mod soak;
 mod trust_boundary;
 mod verify;
@@ -25,17 +26,20 @@ fn run() -> Result<(), String> {
     let root = workspace_root();
     match args.first().map(String::as_str) {
         Some("arch") => arch::run(&root),
+        Some("ledger-check") => ledger::run(&root, flag_value(&args, "--base")),
         Some("check-trust-boundary") => trust_boundary::run(&root, flag_value(&args, "--base")),
         Some("verify-slice") => {
             arch::run(&root)?;
+            ledger::run(&root, flag_value(&args, "--base"))?;
             trust_boundary::run(&root, flag_value(&args, "--base"))
         }
         Some("verify") => verify::run(&root),
         Some("ci") => verify::run_ci(&root),
         Some("soak") => soak::run(&root),
-        _ => {
-            Err("usage: xtask <arch|check-trust-boundary|verify-slice|verify|ci|soak>".to_string())
-        }
+        _ => Err(
+            "usage: xtask <arch|ledger-check|check-trust-boundary|verify-slice|verify|ci|soak>"
+                .to_string(),
+        ),
     }
 }
 
