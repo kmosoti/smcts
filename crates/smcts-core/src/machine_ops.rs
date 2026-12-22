@@ -172,17 +172,7 @@ impl SmctsCore {
     }
 
     fn reject_falsified_candidate(&mut self, lit: Lit) -> Result<Directive, CoreError> {
-        let Some(prov) = self.provenance.get(lit.var()) else {
-            return Err(CoreError::UnregisteredVar(lit.var()));
-        };
-        if let Reason::Propagated(cid) = prov.reason
-            && let Some(c) = self.clause_view().get(cid).cloned()
-            && c.lits
-                .iter()
-                .all(|&l| self.provenance.eval_lit(l) == Some(false))
-        {
-            return self.resolve_conflict_id(cid);
-        }
+        self.provenance.verify_registered_lit(&self.arena, lit)?;
         self.retract_to_level(self.committed_level);
         self.mode = Mode::Propose;
         Ok(self.build_rollout_directive())
@@ -205,16 +195,22 @@ impl SmctsCore {
                     return self.reject_falsified_candidate(lit);
                 }
                 None => {
-                    let lvl = self.trail.current_level();
+                    let next_lvl = DecisionLevel(self.trail.current_level().0.saturating_add(1));
+                    self.trail.set_current_level(next_lvl);
                     let pos = self.trail.len();
                     self.trail.push(TrailEntry {
                         lit,
-                        level: lvl,
-                        implied_level: lvl,
+                        level: next_lvl,
+                        implied_level: next_lvl,
                         reason: Reason::Assumption,
                     });
-                    self.provenance
-                        .assign(lit, lvl, pos, Reason::Assumption, Exactness::Proved)?;
+                    self.provenance.assign(
+                        lit,
+                        next_lvl,
+                        pos,
+                        Reason::Assumption,
+                        Exactness::Proved,
+                    )?;
                 }
             }
         }
@@ -234,6 +230,9 @@ impl SmctsCore {
             if self.complete_terminal_entailment()? {
                 self.mode = Mode::Halt(HaltReason::Solved);
                 return Ok(Directive::Done(HaltReason::Solved));
+            }
+            if matches!(self.mode, Mode::Halt(_)) {
+                return Ok(self.poll_directive());
             }
             self.mode = Mode::Propose;
             return Ok(self.build_rollout_directive());

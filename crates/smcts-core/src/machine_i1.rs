@@ -64,16 +64,22 @@ impl SmctsCore {
                 Some(true) => {}
                 Some(false) => return Ok(false),
                 None => {
-                    let lvl = self.trail.current_level();
+                    let next_lvl = DecisionLevel(self.trail.current_level().0.saturating_add(1));
+                    self.trail.set_current_level(next_lvl);
                     let pos = self.trail.len();
                     self.trail.push(TrailEntry {
                         lit: g,
-                        level: lvl,
-                        implied_level: lvl,
+                        level: next_lvl,
+                        implied_level: next_lvl,
                         reason: Reason::Assumption,
                     });
-                    self.provenance
-                        .assign(g, lvl, pos, Reason::Assumption, Exactness::Proved)?;
+                    self.provenance.assign(
+                        g,
+                        next_lvl,
+                        pos,
+                        Reason::Assumption,
+                        Exactness::Proved,
+                    )?;
                 }
             }
         }

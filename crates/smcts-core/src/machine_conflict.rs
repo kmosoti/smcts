@@ -174,7 +174,8 @@ impl SmctsCore {
 
             let learned_id = self.admit_learned_clause(cut.learned.clone())?;
             if self.config.r_minus_mode == RMinusMode::TwoTiered {
-                let locked = self.trail.locked_reasons();
+                let mut locked = self.trail.locked_reasons();
+                locked.insert(learned_id);
                 self.neg_cache
                     .evict_scheduled_preserving(self.stats.conflicts, &locked);
             }
