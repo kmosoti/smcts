@@ -35,6 +35,32 @@ pub fn run(root: &Path) -> Result<(), String> {
         &[],
     )?;
     run_cargo(root, &["test", "--workspace", "--locked"], &[])?;
+    if env::var("SMCTS_SKIP_NEURAL_BURN").as_deref() != Ok("1") {
+        run_cargo(
+            root,
+            &[
+                "test",
+                "-p",
+                "smcts-jepa",
+                "--features",
+                "neural-burn",
+                "--locked",
+            ],
+            &[],
+        )?;
+        run_cargo(
+            root,
+            &[
+                "check",
+                "-p",
+                "smcts-harness",
+                "--features",
+                "neural-burn",
+                "--locked",
+            ],
+            &[],
+        )?;
+    }
     arch::run(root)?;
     let base_ref = env::var("BASE_REF").ok().filter(|s| !s.is_empty());
     ledger::run(root, base_ref.as_deref())?;

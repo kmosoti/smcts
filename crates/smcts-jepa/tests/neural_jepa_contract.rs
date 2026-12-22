@@ -100,6 +100,15 @@ fn orthogonal_projector_maps_neural_latents_into_unit_cell_space() {
             p99_norm: 9.8,
             epps_pulley_stat: 0.01,
         },
+        d_cal_linf_quantile: 0.06,
+        core_mode: "isolated".to_string(),
+        rollout_horizon: 1,
+        input_noise_std: 0.0,
+        denoiser_weight: 0.0,
+        seed: 2026,
+        feas_temperature: 1.0,
+        denoiser_head: None,
+        film_params: None,
     };
     fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>(_: &T) {}
     assert_serde(&ckpt);
