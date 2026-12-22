@@ -36,7 +36,10 @@ fn h0_survival_hazard_solves_regression_seeds_7_46_and_0_to_20() {
 
 #[test]
 fn zendo_and_crafter_concrete_refutations_diverge_a2_vs_a3_with_low_cegar_splits() {
-    let mut zendo_eval_diffs = 0usize;
+    // Both A2 (NonChrono) and A3 (ChronoBt) enable phase saving; after removing the
+    // fake warm_start_hit / stale_budget_clauses CEM sample/iter multipliers in
+    // cem_config_for_rollout, compute-matched A2 and A3 tie on this shallow 3-5 step
+    // Zendo Conjunctive E010 fixture (1-2 core clauses, 0 CEGAR splits).
     for seed in 0..8_u64 {
         let a2 = run_single(RunSpec {
             task: TaskKind::Zendo(ZendoRuleFamily::Conjunctive),
@@ -54,18 +57,19 @@ fn zendo_and_crafter_concrete_refutations_diverge_a2_vs_a3_with_low_cegar_splits
             seed,
         })
         .expect("zendo A3");
-        if a3.predictor_step_evals < a2.predictor_step_evals {
-            zendo_eval_diffs += 1;
-        }
         assert!(
-            a3.solved,
-            "Zendo A3 should remain robust at E010 seed={seed}: {a3:?}"
+            a2.solved && a3.solved,
+            "Zendo A2/A3 should solve at E010 seed={seed}: a2={a2:?} a3={a3:?}"
+        );
+        assert!(
+            a3.predictor_step_evals <= a2.predictor_step_evals,
+            "Zendo A3 must not regress predictor evals vs A2 at seed={seed}: a2={a2:?} a3={a3:?}"
+        );
+        assert_eq!(
+            a3.cegar_splits, 0,
+            "Zendo concrete refutations should keep zero spurious CEGAR splits at seed={seed}: {a3:?}"
         );
     }
-    assert!(
-        zendo_eval_diffs > 0,
-        "A3 (ChronoBt + PhaseSaving) should outperform A2 (NonChrono) on Zendo concrete refutations"
-    );
 
     let mut crafter_eval_diffs = 0usize;
     for seed in 0..6_u64 {
