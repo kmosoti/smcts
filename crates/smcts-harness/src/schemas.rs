@@ -1,6 +1,28 @@
 use smcts_core::frame::{ActionSchema, FluentSpec};
 use smcts_core::types::{ActionId, FluentId};
-use smcts_verifier::{CrafterAction, CrafterTask};
+use smcts_verifier::{CrafterAction, CrafterTask, Koan, ZendoRule};
+
+#[must_use]
+pub fn pick_splitting_koan(consistent: &[ZendoRule]) -> Option<Koan> {
+    if consistent.len() <= 1 {
+        return None;
+    }
+    let sample_n = consistent.len().min(5);
+    let mut best: Option<(usize, Koan)> = None;
+    for i in 0..sample_n {
+        for j in (i + 1)..sample_n {
+            if let Some(koan) = ZendoRule::minimal_counterexample(consistent[i], consistent[j]) {
+                let pos = consistent.iter().filter(|r| r.matches(&koan)).count();
+                let neg = consistent.len().saturating_sub(pos);
+                let score = pos.min(neg);
+                if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
+                    best = Some((score, koan));
+                }
+            }
+        }
+    }
+    best.map(|(_, k)| k)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrafterSubgoal {

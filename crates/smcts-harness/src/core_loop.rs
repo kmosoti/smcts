@@ -1,3 +1,4 @@
+use crate::a2ui::BackjumpArc;
 use crate::config::AblationConfig;
 use crate::features::{active_exclusions_from_clauses, point_box_around};
 use smcts_bridge::{CegarOutcome, CellRegistry, HyperCell, classify_and_refine};
@@ -160,7 +161,7 @@ pub fn handle_refutation(
     z_bad_raw: &LatentVec,
     spurious_candidate: bool,
     symbolic_ns: &mut u64,
-) -> Result<Option<Lit>, String> {
+) -> Result<(Option<Lit>, Option<BackjumpArc>), String> {
     let mut z_bad = *z_bad_raw;
     if l2_distance(&z_bad, z_good) < 1e-4 {
         z_bad[0] = (z_bad[0] + 0.35).clamp(0.0, 1.0);
@@ -168,6 +169,7 @@ pub fn handle_refutation(
 
     let t_ref = Instant::now();
     let mut mid_lit_opt = None;
+    let mut last_cut = None;
     let conflict_lits = if action_ids.len() >= 3 && config.backtrack_mode() != BacktrackMode::None {
         let first_v = core.register_atom(AtomKind::Action(stage, action_ids[0]));
         let mid_v = core.register_atom(AtomKind::Action(
@@ -180,6 +182,19 @@ pub fn handle_refutation(
             Stage(stage.0.saturating_add(last_idx as u16)),
             action_ids[last_idx],
         ));
+        let c_lvl = core.provenance().get(last_v).map_or(0, |p| p.level.0);
+        let j_lvl = core.provenance().get(first_v).map_or(0, |p| p.level.0);
+        last_cut = Some(BackjumpArc {
+            conflict_level: c_lvl,
+            jump_level: j_lvl,
+            asserting_lit: format!(
+                "!A({},{})",
+                stage.0 + last_idx as u16,
+                action_ids[last_idx].0
+            ),
+            lbd: 2,
+            chrono: config.backtrack_mode() == BacktrackMode::ChronoBt,
+        });
         vec![Lit::neg(first_v), Lit::neg(last_v)]
     } else {
         vec![sync_cell_lit(core, q_cell.id).negate()]
@@ -240,7 +255,7 @@ pub fn handle_refutation(
         }
     }
     *symbolic_ns += t_ref.elapsed().as_nanos() as u64;
-    Ok(mid_lit_opt)
+    Ok((mid_lit_opt, last_cut))
 }
 
 pub fn record_budget_timeout(

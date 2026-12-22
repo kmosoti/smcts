@@ -1,10 +1,15 @@
+use crate::a2ui::BackjumpArc;
+use crate::a2ui_build::{
+    build_continuous_latent, build_symbolic_strata, emit_step_frame, zendo_env_model,
+};
 use crate::config::{AblationConfig, BUDGET_LADDER};
 use crate::core_loop::{
     cem_config_for_rollout, find_or_alloc_query_cell, handle_refutation, is_cell_blocked,
     parse_rollout_directive, push_residual, record_budget_timeout, sync_cell_lit,
 };
 use crate::features::{calibrate_conformal, zendo_goal_anchor, zendo_snapshot_to_features};
-use crate::schemas::{zendo_action_schemas, zendo_fluent_specs};
+use crate::live_emitter::LiveEmitter;
+use crate::schemas::{pick_splitting_koan, zendo_action_schemas, zendo_fluent_specs};
 use crate::telemetry::PilotRecord;
 use smcts_bridge::CellRegistry;
 use smcts_core::SmctsCore;
@@ -15,27 +20,6 @@ use smcts_core::{Directive, Mode, Observation};
 use smcts_jepa::{CemPlanner, EpsilonLevel, encode_zendo};
 use smcts_verifier::{HypothesisVerdict, Koan, ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
 use std::time::Instant;
-
-fn pick_splitting_koan(consistent: &[ZendoRule]) -> Option<Koan> {
-    if consistent.len() <= 1 {
-        return None;
-    }
-    let sample_n = consistent.len().min(5);
-    let mut best: Option<(usize, Koan)> = None;
-    for i in 0..sample_n {
-        for j in (i + 1)..sample_n {
-            if let Some(koan) = ZendoRule::minimal_counterexample(consistent[i], consistent[j]) {
-                let pos = consistent.iter().filter(|r| r.matches(&koan)).count();
-                let neg = consistent.len().saturating_sub(pos);
-                let score = pos.min(neg);
-                if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
-                    best = Some((score, koan));
-                }
-            }
-        }
-    }
-    best.map(|(_, k)| k)
-}
 
 enum ZendoProposal {
     TestKoan(Koan),
@@ -48,6 +32,18 @@ pub fn run_zendo_ladder(
     epsilon: EpsilonLevel,
     max_budget: u32,
     seed: u64,
+) -> Result<Vec<PilotRecord>, String> {
+    run_zendo_ladder_live(family, config, epsilon, max_budget, seed, None, 0)
+}
+
+pub fn run_zendo_ladder_live(
+    family: ZendoRuleFamily,
+    config: AblationConfig,
+    epsilon: EpsilonLevel,
+    max_budget: u32,
+    seed: u64,
+    mut emitter: Option<&mut LiveEmitter>,
+    step_delay_ms: u64,
 ) -> Result<Vec<PilotRecord>, String> {
     let ladder: Vec<u32> = BUDGET_LADDER
         .iter()
@@ -73,6 +69,7 @@ pub fn run_zendo_ladder(
     let mut predictor_evals = 0usize;
     let mut verifier_calls = 0usize;
     let mut ood_events = 0usize;
+    let mut last_cut: Option<BackjumpArc> = None;
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), FluentId(0)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
@@ -121,7 +118,8 @@ pub fn run_zendo_ladder(
 
             let cem_cfg = cem_config_for_rollout(&rctx, pending_mid_lit, 2, all_rules.len());
             pending_mid_lit = None;
-            let cem = CemPlanner::new(cem_cfg, config.energy_config(margin));
+            let energy_cfg = config.energy_config(margin);
+            let cem = CemPlanner::new(cem_cfg, energy_cfg);
             let cem_seed = seed
                 .wrapping_mul(0x517c_c1b7)
                 .wrapping_add(u64::from(total_iters));
@@ -263,7 +261,7 @@ pub fn run_zendo_ladder(
                 let z_good = encode_zendo(&zendo_snapshot_to_features(&post_snap, &post_cons));
                 let mut z_bad = z_curr;
                 z_bad[22] = (z_bad[22] + 0.35).clamp(0.0, 1.0);
-                pending_mid_lit = handle_refutation(
+                let (mid, cut) = handle_refutation(
                     &mut core,
                     &mut registry,
                     config,
@@ -275,6 +273,42 @@ pub fn run_zendo_ladder(
                     spurious_fail,
                     &mut symbolic_ns,
                 )?;
+                pending_mid_lit = mid;
+                if cut.is_some() {
+                    last_cut = cut;
+                }
+            }
+
+            if let Some(em) = emitter.as_deref_mut() {
+                let cur_snap = env.snapshot();
+                let cur_cons = env.consistent_rules();
+                let cur_z = encode_zendo(&zendo_snapshot_to_features(&cur_snap, &cur_cons));
+                emit_step_frame(
+                    Some(em),
+                    step_delay_ms,
+                    "zendo_step",
+                    "ZendoBoard",
+                    zendo_env_model(&cur_snap),
+                    build_symbolic_strata(&core, &registry, last_cut.clone()),
+                    build_continuous_latent(
+                        &cur_z,
+                        &mu_prior,
+                        &anchor,
+                        &rctx.exclusions,
+                        &cem_out,
+                        &energy_cfg,
+                        ood_events,
+                    ),
+                    format!(
+                        "zendo:{family:?} {} eps={}",
+                        config.as_str(),
+                        epsilon.as_f64()
+                    ),
+                    config.as_str(),
+                    epsilon.as_f64(),
+                    cur_snap.solved,
+                    serde_json::json!({"step": cur_snap.step, "solved": cur_snap.solved}),
+                );
             }
         }
 

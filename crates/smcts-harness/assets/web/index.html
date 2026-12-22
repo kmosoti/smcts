@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=localStorage.getItem("color-scheme");if(t==="light"||t==="dark")document.querySelector('meta[name="color-scheme"]').content=t;}catch(e){}</script>
+<title>SMCTS — Live A2UI Observatory</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f2ea, #0e1116);
+  --surface: light-dark(#fffdf8, #161b22);
+  --surface-alt: light-dark(#efe9dc, #1c222b);
+  --border: light-dark(#d8cfc0, #2d3542);
+  --ink: light-dark(#1f2328, #e6edf3);
+  --muted: light-dark(#59636e, #8b949e);
+  --accent: light-dark(#0969da, #58a6ff);
+  --ok: light-dark(#1a7f37, #3fb950);
+  --warn: light-dark(#9a6700, #d29922);
+  --bad: light-dark(#cf222e, #f85149);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13px; line-height: 1.4; }
+/* mobile viewport invariant: documentElement.scrollWidth <= innerWidth */
+body { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; overflow-x: clip; }
+@media (min-width: 900px) {
+  body { height: 100dvh; overflow: hidden; }
+}
+
+header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface);
+  flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+.pill {
+  font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 999px;
+  background: var(--surface-alt); border: 1px solid var(--border); color: var(--muted);
+}
+.pill.live { color: var(--ok); border-color: var(--ok); }
+.controls { display: flex; align-items: center; gap: 8px; }
+
+button.theme-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 6px; border: 1px solid var(--border); background: var(--surface-alt);
+  color: var(--ink); cursor: pointer; font-size: 12px;
+}
+.opt-light, .opt-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .opt-light { display: inline; }
+}
+@media (prefers-color-scheme: light) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="dark"])) .opt-dark { display: inline; }
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .opt-light { display: inline; }
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .opt-dark { display: none; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) .opt-dark { display: inline; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) .opt-light { display: none; }
+
+main#a2ui-root {
+  display: grid; gap: 10px; padding: 10px; min-height: 0;
+  grid-template-columns: 1fr;
+}
+@media (min-width: 900px) {
+  main#a2ui-root {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+}
+
+.a2ui-pane {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  min-width: 0; min-height: 0; max-width: 100%; overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px auto 260px;
+}
+@supports not (content-visibility: auto) {
+  .a2ui-pane { contain: layout style paint; }
+}
+.pane-head {
+  display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid var(--border); padding-bottom: 5px; font-weight: 600; font-size: 12px;
+  text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
+}
+.pane-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+
+.grid-wrap { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.crafter-grid {
+  display: grid; grid-template-columns: repeat(16, 15px); grid-template-rows: repeat(16, 15px);
+  gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: 4px;
+}
+.cell {
+  width: 15px; height: 15px; display: grid; place-items: center;
+  font-family: var(--mono); font-size: 9px; font-weight: 700; color: #fff;
+}
+.stats-col { flex: 1; min-width: 170px; display: flex; flex-direction: column; gap: 6px; }
+.kv { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; padding: 2px 6px; background: var(--surface-alt); border-radius: 4px; }
+
+.koan-list { display: flex; flex-direction: column; gap: 6px; }
+.koan-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--surface-alt); border-radius: 5px; font-family: var(--mono); font-size: 11px; }
+.badge-ok { color: var(--ok); font-weight: 700; }
+.badge-bad { color: var(--bad); font-weight: 700; }
+.badge-warn { color: var(--warn); font-weight: 700; }
+
+.strata-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.strata-card { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }
+.strata-card h4 { font-size: 11px; color: var(--accent); margin-bottom: 4px; font-family: var(--mono); }
+.lit-row { font-family: var(--mono); font-size: 11px; color: var(--ink); word-break: break-word; }
+
+.latent-wrap { display: flex; gap: 10px; align-items: stretch; flex: 1; min-height: 0; flex-wrap: wrap; }
+canvas#latent-canvas { width: 220px; height: 220px; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-alt); }
+.log-box { font-family: var(--mono); font-size: 11px; background: var(--surface-alt); border-radius: 6px; padding: 6px; overflow: auto; flex: 1; min-height: 90px; }
+.prog-track { width: 100%; height: 8px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); overflow: hidden; }
+.prog-fill { height: 100%; background: var(--accent); transition: width 120ms linear; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>SMCTS Live A2UI</span>
+    <span id="conn-pill" class="pill">connecting</span>
+    <span id="seq-pill" class="pill">seq 0</span>
+  </div>
+  <div class="controls">
+    <button id="theme-btn" class="theme-toggle" type="button" aria-label="Toggle color scheme">
+      <span class="opt-light">Light mode</span>
+      <span class="opt-dark">Dark mode</span>
+    </button>
+  </div>
+</header>
+<main id="a2ui-root" aria-live="polite"></main>
+<script>
+(function(){
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function currentSystem() { return mq.matches ? 'dark' : 'light'; }
+  function currentRendered() {
+    return (meta.content === 'light' || meta.content === 'dark') ? meta.content : currentSystem();
+  }
+  document.getElementById('theme-btn').addEventListener('click', function(){
+    const target = currentRendered() === 'dark' ? 'light' : 'dark';
+    try {
+      if (target === currentSystem()) { localStorage.removeItem('color-scheme'); meta.content = 'light dark'; }
+      else { localStorage.setItem('color-scheme', target); meta.content = target; }
+    } catch (e) { meta.content = target; }
+  });
+  window.addEventListener('storage', function(ev){
+    if (ev.key === 'color-scheme') meta.content = (ev.newValue === 'light' || ev.newValue === 'dark') ? ev.newValue : 'light dark';
+  });
+
+  const TILE_META = {
+    0: ['#30363d', '#'], 1: ['#2f6f3e', '.'], 2: ['#9e8b5b', ','], 3: ['#6d685f', ':'],
+    4: ['#1f6feb', '~'], 5: ['#da3633', '^'], 6: ['#196c2e', 'T'], 7: ['#6e7681', 'S'],
+    8: ['#24292f', 'C'], 9: ['#b08800', 'I'], 10: ['#8a5a2b', 'B'], 11: ['#b35900', 'F'],
+    12: ['#3fb950', '*'], 13: ['#f85149', 'Z']
+  };
+  const FACING_GLYPH = { Left: '<', Right: '>', Up: '^', Down: 'v' };
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function renderEnv(model) {
+    const body = el('div', 'pane-body');
+    if (!model) return body;
+    if (model.env === 'crafter') {
+      const wrap = el('div', 'grid-wrap');
+      const grid = el('div', 'crafter-grid');
+      const w = model.width || 16, h = model.height || 16;
+      const tiles = model.tiles || [];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const tid = tiles[y * w + x] || 0;
+          const info = TILE_META[tid] || ['#444', '?'];
+          const cell = el('div', 'cell', (x === model.player_x && y === model.player_y) ? (FACING_GLYPH[model.facing] || '@') : info[1]);
+          cell.style.background = (x === model.player_x && y === model.player_y) ? '#d29922' : info[0];
+          grid.appendChild(cell);
+        }
+      }
+      const stats = el('div', 'stats-col');
+      stats.appendChild(el('div', 'kv', 'Task: ' + model.task + ' (' + model.task_progress_pct + '%)'));
+      stats.appendChild(el('div', 'kv', 'Step: ' + model.step + '/' + model.max_steps + (model.solved ? ' SOLVED' : '')));
+      stats.appendChild(el('div', 'kv', 'Vitals HP:' + model.vitals.health + ' F:' + model.vitals.food + ' D:' + model.vitals.drink + ' E:' + model.vitals.energy));
+      stats.appendChild(el('div', 'kv', 'Inv W:' + model.inventory.wood + ' S:' + model.inventory.stone + ' C:' + model.inventory.coal + ' I:' + model.inventory.iron));
+      stats.appendChild(el('div', 'kv', 'Tools WP:' + model.inventory.wood_pickaxe + ' SP:' + model.inventory.stone_pickaxe + ' IP:' + model.inventory.iron_pickaxe + ' Sw:' + model.inventory.wood_sword));
+      wrap.appendChild(grid);
+      wrap.appendChild(stats);
+      body.appendChild(wrap);
+    } else if (model.env === 'zendo') {
+      body.appendChild(el('div', 'kv', 'Family: ' + model.family + ' | Step: ' + model.step + '/' + model.max_steps + ' | Consistent: ' + model.consistent_rule_count));
+      if (model.active_hypothesis) body.appendChild(el('div', 'kv', 'Hypothesis: ' + model.active_hypothesis));
+      const list = el('div', 'koan-list');
+      (model.koans || []).slice(-6).forEach(function(k){
+        const row = el('div', 'koan-row');
+        const txt = (k.pieces || []).map(function(p){ return p.size[0] + '-' + p.color + '-' + p.shape + (p.grounded ? '(G)' : ''); }).join(' | ');
+        row.appendChild(el('span', '', txt));
+        row.appendChild(el('span', k.follows_rule ? 'badge-ok' : 'badge-bad', k.follows_rule ? 'TRUE' : 'FALSE'));
+        list.appendChild(row);
+      });
+      body.appendChild(list);
+    }
+    return body;
+  }
+
+  function renderStrata(m) {
+    const body = el('div', 'pane-body');
+    if (!m) return body;
+    const grid = el('div', 'strata-grid');
+    const c1 = el('div', 'strata-card');
+    c1.appendChild(el('h4', '', 'R+ Trail (' + m.mode + ')'));
+    c1.appendChild(el('div', 'lit-row', 'stage=' + m.stage + ' budget=' + m.budget + ' depth=' + m.r_plus_depth));
+    c1.appendChild(el('div', 'lit-row', (m.r_plus_lits || []).slice(-4).join(', ') || 'empty'));
+
+    const c2 = el('div', 'strata-card');
+    c2.appendChild(el('h4', '', 'R-_core (Proved LBD<=2)'));
+    c2.appendChild(el('div', 'lit-row', 'count=' + m.r_core_count));
+    c2.appendChild(el('div', 'lit-row', (m.r_core_clauses || []).slice(-3).join(' ; ') || 'none'));
+
+    const c3 = el('div', 'strata-card');
+    c3.appendChild(el('h4', '', 'R-_cache & CEGAR'));
+    c3.appendChild(el('div', 'lit-row', 'cache=' + m.r_cache_count + ' evictions=' + m.cache_evictions));
+    c3.appendChild(el('div', 'lit-row', 'cegar_splits=' + m.cegar_splits + ' cell_depth=' + m.cegar_depth));
+
+    const c4 = el('div', 'strata-card');
+    c4.appendChild(el('h4', '', 'R^pi 1-UIP Backjump Arc'));
+    if (m.last_cut) {
+      c4.appendChild(el('div', 'lit-row', 'lvl ' + m.last_cut.conflict_level + ' -> ' + m.last_cut.jump_level + (m.last_cut.chrono ? ' (ChronoBT)' : ' (NonChrono)')));
+      c4.appendChild(el('div', 'lit-row', 'assert=' + m.last_cut.asserting_lit + ' lbd=' + m.last_cut.lbd));
+    } else {
+      c4.appendChild(el('div', 'lit-row', 'no conflict cut yet'));
+    }
+
+    grid.appendChild(c1); grid.appendChild(c2); grid.appendChild(c3); grid.appendChild(c4);
+    body.appendChild(grid);
+    return body;
+  }
+
+  function renderLatent(m) {
+    const body = el('div', 'pane-body');
+    if (!m) return body;
+    const wrap = el('div', 'latent-wrap');
+    const canvas = document.createElement('canvas');
+    canvas.id = 'latent-canvas'; canvas.width = 220; canvas.height = 220;
+    const ctx = canvas.getContext('2d');
+    const px = function(v){ return 16 + Math.max(0, Math.min(1, v)) * 188; };
+    const py = function(v){ return 204 - Math.max(0, Math.min(1, v)) * 188; };
+
+    ctx.strokeStyle = '#6e7681'; ctx.lineWidth = 1; ctx.strokeRect(16, 16, 188, 188);
+    ctx.fillStyle = 'rgba(248, 81, 73, 0.22)'; ctx.strokeStyle = '#f85149';
+    (m.exclusions_2d || []).forEach(function(b){
+      const x0 = px(b[0]), y0 = py(b[3]), w = Math.max(4, px(b[2]) - x0), h = Math.max(4, py(b[1]) - y0);
+      ctx.fillRect(x0, y0, w, h); ctx.strokeRect(x0, y0, w, h);
+    });
+    (m.cem_samples_2d || []).forEach(function(s){
+      ctx.fillStyle = s[2] > 0.5 ? '#f85149' : '#58a6ff';
+      ctx.beginPath(); ctx.arc(px(s[0]), py(s[1]), 3, 0, Math.PI * 2); ctx.fill();
+    });
+    if (m.mu_prior_2d) { ctx.fillStyle = '#8b949e'; ctx.fillRect(px(m.mu_prior_2d[0]) - 4, py(m.mu_prior_2d[1]) - 4, 8, 8); }
+    if (m.goal_anchor_2d) { ctx.fillStyle = '#3fb950'; ctx.beginPath(); ctx.arc(px(m.goal_anchor_2d[0]), py(m.goal_anchor_2d[1]), 5, 0, Math.PI * 2); ctx.fill(); }
+    if (m.z_current_2d) { ctx.fillStyle = '#d29922'; ctx.beginPath(); ctx.arc(px(m.z_current_2d[0]), py(m.z_current_2d[1]), 5, 0, Math.PI * 2); ctx.fill(); }
+
+    const stats = el('div', 'stats-col');
+    stats.appendChild(el('div', 'kv', 'E_prior=' + (m.e_prior || 0).toFixed(3) + ' E_rep=' + (m.e_repulse || 0).toFixed(3)));
+    stats.appendChild(el('div', 'kv', 'E_tot=' + (m.energy_norm || 0).toFixed(3) + ' ||z||=' + (m.z_norm || 0).toFixed(3)));
+    stats.appendChild(el('div', 'kv', 'q_hat=' + (m.conformal_radius || 0).toFixed(3) + ' ood=' + (m.ood_events || 0)));
+    stats.appendChild(el('div', 'kv', 'Legend: Gold=z Green=anchor Red=box/OOD'));
+    wrap.appendChild(canvas); wrap.appendChild(stats);
+    body.appendChild(wrap);
+    return body;
+  }
+
+  function renderPilot(m) {
+    const body = el('div', 'pane-body');
+    if (!m) return body;
+    const pct = m.total_runs > 0 ? Math.round((m.completed_runs * 100) / m.total_runs) : 0;
+    body.appendChild(el('div', 'kv', (m.current_label || 'idle') + ' (' + m.completed_runs + '/' + m.total_runs + ' = ' + pct + '%, solved=' + m.solved_count + ')'));
+    const track = el('div', 'prog-track');
+    const fill = el('div', 'prog-fill'); fill.style.width = pct + '%';
+    track.appendChild(fill); body.appendChild(track);
+
+    const rates = Object.entries(m.solve_rate_by_config || {}).map(function(kv){ return kv[0] + ':' + Math.round(kv[1] * 100) + '%'; }).join(' ');
+    if (rates) body.appendChild(el('div', 'kv', rates));
+
+    const logBox = el('div', 'log-box');
+    (m.recent_events || []).slice(-12).forEach(function(line){ logBox.appendChild(el('div', '', line)); });
+    body.appendChild(logBox);
+    return body;
+  }
+
+  function renderA2ui(frame) {
+    if (!frame || !frame.components) return;
+    document.getElementById('seq-pill').textContent = 'seq ' + (frame.seq || 0);
+    const root = document.getElementById('a2ui-root');
+    const frag = document.createDocumentFragment();
+    const dm = frame.data_model || {};
+    frame.components.forEach(function(comp){
+      const pane = el('section', 'a2ui-pane');
+      pane.id = 'a2ui-' + comp.id;
+      const head = el('div', 'pane-head');
+      head.appendChild(el('span', '', comp.title || comp.kind));
+      head.appendChild(el('span', '', comp.kind));
+      pane.appendChild(head);
+      const bound = dm[comp.bind];
+      if (comp.kind === 'Grid2D' || comp.kind === 'ZendoBoard') pane.appendChild(renderEnv(bound));
+      else if (comp.kind === 'StrataPanel') pane.appendChild(renderStrata(bound));
+      else if (comp.kind === 'LatentPlot2D') pane.appendChild(renderLatent(bound));
+      else if (comp.kind === 'PilotStream') pane.appendChild(renderPilot(bound));
+      frag.appendChild(pane);
+    });
+    root.replaceChildren(frag);
+  }
+
+  fetch('/api/surface').then(function(r){ return r.json(); }).then(renderA2ui).catch(function(){});
+  const es = new EventSource('/api/events');
+  const pill = document.getElementById('conn-pill');
+  es.onopen = function(){ pill.textContent = 'live 30fps'; pill.className = 'pill live'; };
+  es.onerror = function(){ pill.textContent = 'reconnecting'; pill.className = 'pill'; };
+  es.addEventListener('surface', function(ev){
+    try { renderA2ui(JSON.parse(ev.data)); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
