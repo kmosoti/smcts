@@ -39,7 +39,10 @@ impl NegativeCache {
         if clause.lits.is_empty() {
             return Err(CoreError::EmptyClause);
         }
-        if self.max_capacity > 0 && self.entries.len() >= self.max_capacity {
+        if self.max_capacity == 0 {
+            return Err(CoreError::CacheCapacityZero);
+        }
+        if self.entries.len() >= self.max_capacity {
             let _ = self.evict_n(1, locked);
         }
         let seq = self.next_seq;

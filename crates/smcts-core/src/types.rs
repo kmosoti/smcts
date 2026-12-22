@@ -202,6 +202,7 @@ pub enum CoreError {
     DuplicateAssignment(VarId),
     FalsifiedTrail(ClauseId),
     MissingAntecedent(ClauseId),
+    CacheCapacityZero,
     InvalidObservation,
     InvalidMode,
 }
@@ -222,6 +223,7 @@ impl fmt::Display for CoreError {
             Self::DuplicateAssignment(v) => write!(f, "variable {} already assigned", v.0),
             Self::FalsifiedTrail(cid) => write!(f, "trail falsifies clause {}", cid.0),
             Self::MissingAntecedent(cid) => write!(f, "missing antecedent clause {}", cid.0),
+            Self::CacheCapacityZero => write!(f, "NegativeCache capacity is zero"),
             Self::InvalidObservation => write!(f, "observation invalid for current mode"),
             Self::InvalidMode => write!(f, "machine is halted or in invalid mode"),
         }
