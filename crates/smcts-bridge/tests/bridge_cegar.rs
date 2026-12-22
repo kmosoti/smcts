@@ -55,7 +55,7 @@ fn unit_hypercube_geometry_and_bisection_depth_limit() {
 }
 
 #[test]
-fn cegar_refutes_all_infeasible_or_empty_as_proved() {
+fn cegar_refutes_all_infeasible_and_rejects_empty_or_feasible_only() {
     let cell = HyperCell::unit_hypercube(CellId(10));
     let neg_a = point_with(0.2);
     let neg_b = point_with(0.8);
@@ -75,18 +75,73 @@ fn cegar_refutes_all_infeasible_or_empty_as_proved() {
         }
     );
 
-    let empty_outcome =
-        classify_and_refine(&cell, &[], CellId(11), CellId(12)).expect("no feasible witnesses");
+    let empty_outcome = classify_and_refine(&cell, &[], CellId(11), CellId(12));
+    assert_eq!(empty_outcome, Err(BridgeError::NoInfeasibleWitness));
+
+    let only_feasible = classify_and_refine(&cell, &[(neg_a, true)], CellId(11), CellId(12));
+    assert_eq!(only_feasible, Err(BridgeError::NoInfeasibleWitness));
+}
+
+#[test]
+fn cegar_degenerate_zero_width_cell_refutes_without_splitting() {
+    let zero_cell = HyperCell {
+        id: CellId(30),
+        lo: [0.5; CELL_DIM],
+        hi: [0.5; CELL_DIM],
+        depth: 0,
+        split_dim: None,
+    };
+    let pos = point_with(0.5);
+    let mut neg = point_with(0.5);
+    neg[0] = 0.5;
+
+    let mixed_outcome = classify_and_refine(
+        &zero_cell,
+        &[(pos, true), (neg, false)],
+        CellId(31),
+        CellId(32),
+    )
+    .expect("degenerate mixed cell should return Budget(0) refutation");
     assert_eq!(
-        empty_outcome,
+        mixed_outcome,
         CegarOutcome::ConcreteRefutation {
-            cell_id: CellId(10),
+            cell_id: CellId(30),
+            exactness: Exactness::Budget(0),
+        }
+    );
+
+    let neg_only = classify_and_refine(&zero_cell, &[(neg, false)], CellId(31), CellId(32))
+        .expect("degenerate infeasible-only cell should refute as Proved");
+    assert_eq!(
+        neg_only,
+        CegarOutcome::ConcreteRefutation {
+            cell_id: CellId(30),
             exactness: Exactness::Proved,
         }
     );
 
-    let only_feasible = classify_and_refine(&cell, &[(neg_a, true)], CellId(11), CellId(12));
-    assert_eq!(only_feasible, Err(BridgeError::NoInfeasibleWitness));
+    // Partially degenerate: only axis 23 has non-zero width, even though axis 0 separates means.
+    let mut partial_cell = zero_cell;
+    partial_cell.id = CellId(33);
+    partial_cell.lo[23] = 0.0;
+    partial_cell.hi[23] = 1.0;
+    let mut p_partial = point_with(0.5);
+    p_partial[0] = 0.9;
+    p_partial[23] = 0.8;
+    let mut n_partial = point_with(0.5);
+    n_partial[0] = 0.1;
+    n_partial[23] = 0.2;
+    let partial_outcome = classify_and_refine(
+        &partial_cell,
+        &[(p_partial, true), (n_partial, false)],
+        CellId(34),
+        CellId(35),
+    )
+    .expect("partially degenerate cell splits only along non-degenerate axis");
+    match partial_outcome {
+        CegarOutcome::SpuriousSplit { split_dim, .. } => assert_eq!(split_dim, 23),
+        CegarOutcome::ConcreteRefutation { .. } => panic!("expected SpuriousSplit on axis 23"),
+    }
 }
 
 #[test]
