@@ -6,11 +6,14 @@ pub mod crafter_path;
 pub mod crafter_plan;
 pub mod crafter_runner;
 pub mod features;
+pub mod harvest;
+pub mod harvest_env;
 pub mod live_emitter;
 pub mod pilot;
 pub mod pilot_live;
 pub mod report;
 pub mod schemas;
+pub mod sha256;
 pub mod spindle;
 pub mod spindle_wire;
 pub mod telemetry;
@@ -24,6 +27,10 @@ pub use a2ui::{
     PilotStreamModel, SymbolicStrataModel, bootstrap_frame,
 };
 pub use config::{AblationConfig, BUDGET_LADDER, EPSILON_LEVELS, EnvKind, RunSpec, TaskKind};
+pub use harvest::{
+    HARVEST_SCHEMA_VERSION, HarvestManifest, HarvestOptions, HarvestSplitSummary, TrajectoryRecord,
+    run_harvest, sha256_hex,
+};
 pub use live_emitter::LiveEmitter;
 pub use pilot::{
     PilotOptions, PilotSummary, run_pilot, run_pilot_live, run_pilot_with_options, run_single,

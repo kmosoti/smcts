@@ -1,4 +1,5 @@
 use smcts_harness::config::{AblationConfig, EnvKind, RunSpec, TaskKind};
+use smcts_harness::harvest::{parse_harvest_args, run_harvest};
 use smcts_harness::pilot::{PilotOptions, run_pilot_with_options, run_single_with_spindle};
 use smcts_harness::report::{
     DEFAULT_N_BOOT, generate_report, load_records_from_dir, write_report_json,
@@ -249,10 +250,18 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_harvest(args: &[String]) -> Result<(), String> {
+    let opts = parse_harvest_args(args)?;
+    let manifest = run_harvest(&opts)?;
+    let out = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+    println!("{out}");
+    Ok(())
+}
+
 fn run_cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let Some(sub) = args.get(1).map(String::as_str) else {
-        return Err("usage: smcts <run|pilot|report|watch> [options]".to_string());
+        return Err("usage: smcts <run|pilot|report|watch|harvest> [options]".to_string());
     };
     let rest = &args[2..];
     match sub {
@@ -260,8 +269,9 @@ fn run_cli() -> Result<(), String> {
         "pilot" => cmd_pilot(rest),
         "report" => cmd_report(rest),
         "watch" => cmd_watch(rest),
+        "harvest" => cmd_harvest(rest),
         other => Err(format!(
-            "unknown subcommand `{other}`; expected run|pilot|report|watch"
+            "unknown subcommand `{other}`; expected run|pilot|report|watch|harvest"
         )),
     }
 }
