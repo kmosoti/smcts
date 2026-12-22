@@ -59,3 +59,54 @@ impl ConformalCalibrator {
             .all(|cell| !self.widen_cell(cell).contains(point))
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConformalSchedule {
+    pub base_quantile: f32,
+    pub base_budget: u32,
+    pub min_scale: f32,
+}
+
+impl ConformalSchedule {
+    #[must_use]
+    pub fn fixed(base_quantile: f32) -> Self {
+        let q = if base_quantile.is_finite() {
+            base_quantile.max(0.0)
+        } else {
+            0.0
+        };
+        Self {
+            base_quantile: q,
+            base_budget: 64,
+            min_scale: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub fn budget_annealed(base_quantile: f32, base_budget: u32, min_scale: f32) -> Self {
+        let q = if base_quantile.is_finite() {
+            base_quantile.max(0.0)
+        } else {
+            0.0
+        };
+        let floor = if min_scale.is_finite() {
+            min_scale.clamp(0.05, 1.0)
+        } else {
+            0.5
+        };
+        Self {
+            base_quantile: q,
+            base_budget: base_budget.max(1),
+            min_scale: floor,
+        }
+    }
+
+    #[must_use]
+    pub fn radius_for_budget(&self, budget: u32) -> f32 {
+        if budget <= self.base_budget || self.min_scale >= 1.0 {
+            return self.base_quantile;
+        }
+        let ratio = (self.base_budget as f32 / budget as f32).sqrt();
+        self.base_quantile * ratio.clamp(self.min_scale, 1.0)
+    }
+}

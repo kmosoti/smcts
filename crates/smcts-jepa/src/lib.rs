@@ -7,7 +7,9 @@ pub use cem::{CemCandidate, CemConfig, CemOutcome, CemPlanner};
 pub use embed::{
     CrafterFeatures, LATENT_DIM, LatentVec, ZendoFeatures, encode_crafter, encode_zendo,
 };
-pub use energy::{EnergyConfig, ExclusionBox, dist_box_padded, evaluate_energy};
+pub use energy::{
+    EnergyConfig, ExclusionBox, blend_prior_anchor, dist_box_padded, evaluate_energy,
+};
 pub use world_model::{EpsilonLevel, LatentStepPrediction, predict_step, splitmix64};
 
 use rand::RngCore;

@@ -18,11 +18,48 @@ pub enum CegarOutcome {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CegarPolicy {
+    pub min_pos_witnesses: usize,
+    pub min_neg_witnesses: usize,
+    pub min_separation_ratio: f64,
+}
+
+impl CegarPolicy {
+    #[must_use]
+    pub const fn eager() -> Self {
+        Self {
+            min_pos_witnesses: 1,
+            min_neg_witnesses: 1,
+            min_separation_ratio: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn phase1_hysteresis() -> Self {
+        Self {
+            min_pos_witnesses: 2,
+            min_neg_witnesses: 2,
+            min_separation_ratio: 0.15,
+        }
+    }
+}
+
 pub fn classify_and_refine(
     cell: &HyperCell,
     witnesses: &[([f32; CELL_DIM], bool)],
     left_id: CellId,
     right_id: CellId,
+) -> Result<CegarOutcome, BridgeError> {
+    classify_and_refine_with_policy(cell, witnesses, left_id, right_id, CegarPolicy::eager())
+}
+
+pub fn classify_and_refine_with_policy(
+    cell: &HyperCell,
+    witnesses: &[([f32; CELL_DIM], bool)],
+    left_id: CellId,
+    right_id: CellId,
+    policy: CegarPolicy,
 ) -> Result<CegarOutcome, BridgeError> {
     let mut pos_sum = [0.0f64; CELL_DIM];
     let mut neg_sum = [0.0f64; CELL_DIM];
@@ -63,6 +100,12 @@ pub fn classify_and_refine(
             exactness: Exactness::Budget(0),
         });
     }
+    if pos_count < policy.min_pos_witnesses.max(1) || neg_count < policy.min_neg_witnesses.max(1) {
+        return Ok(CegarOutcome::ConcreteRefutation {
+            cell_id: cell.id,
+            exactness: Exactness::Budget(0),
+        });
+    }
 
     let pos_n = pos_count as f64;
     let neg_n = neg_count as f64;
@@ -91,6 +134,12 @@ pub fn classify_and_refine(
             exactness: Exactness::Budget(0),
         });
     };
+    if policy.min_separation_ratio > 0.0 && best_score < policy.min_separation_ratio {
+        return Ok(CegarOutcome::ConcreteRefutation {
+            cell_id: cell.id,
+            exactness: Exactness::Budget(0),
+        });
+    }
 
     if best_score <= 1e-6 {
         let mut widest_span = -1.0f64;
