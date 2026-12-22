@@ -1,17 +1,30 @@
+pub mod a2ui;
+pub mod a2ui_build;
 pub mod config;
 pub mod core_loop;
 pub mod crafter_path;
 pub mod crafter_plan;
 pub mod crafter_runner;
 pub mod features;
+pub mod live_emitter;
 pub mod pilot;
 pub mod report;
 pub mod schemas;
 pub mod telemetry;
+pub mod watch_http;
+pub mod watch_server;
 pub mod zendo_runner;
 
+pub use a2ui::{
+    A2UI_VERSION, A2uiComponent, A2uiDataModel, A2uiFrame, ContinuousLatentModel, EnvironmentModel,
+    PilotStreamModel, SymbolicStrataModel, bootstrap_frame,
+};
 pub use config::{AblationConfig, BUDGET_LADDER, EPSILON_LEVELS, EnvKind, RunSpec, TaskKind};
-pub use pilot::{PilotOptions, PilotSummary, run_pilot, run_single, run_single_ladder};
+pub use live_emitter::LiveEmitter;
+pub use pilot::{
+    PilotOptions, PilotSummary, run_pilot, run_pilot_live, run_single, run_single_ladder,
+    run_single_live,
+};
 pub use report::{
     BootstrapCi, DEFAULT_N_BOOT, HypothesisEvaluation, HypothesisStatus, PilotReport,
     generate_report, load_records_from_dir, paired_bootstrap_ci, write_report_json,
@@ -21,3 +34,6 @@ pub use smcts_core::PhaseZeroMarker;
 pub use smcts_jepa::JepaReady;
 pub use smcts_verifier::VerifierReady;
 pub use telemetry::PilotRecord;
+pub use watch_server::{
+    EMBEDDED_INDEX_HTML, LiveEpisodeArgs, WatchConfig, WatchHandle, start_watch_server,
+};

@@ -1,6 +1,48 @@
 use crate::crafter_path::{DIRS, bfs_path_where, keeps_targets_reachable, path_to_interact};
 use crate::schemas::CrafterSubgoal;
-use smcts_verifier::{CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask, Tile};
+use smcts_verifier::{
+    CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask, CrafterViolation, SegmentViolation,
+    Tile,
+};
+
+#[must_use]
+pub fn is_benign_facing_turn(segment: &[CrafterAction], violations: &[SegmentViolation]) -> bool {
+    !violations.is_empty()
+        && violations.iter().all(|v| {
+            v.violation == CrafterViolation::BlockedTerrain
+                && matches!(
+                    v.action,
+                    CrafterAction::MoveLeft
+                        | CrafterAction::MoveRight
+                        | CrafterAction::MoveUp
+                        | CrafterAction::MoveDown
+                )
+                && segment.get(v.step_index + 1).is_some_and(|next| {
+                    !matches!(
+                        next,
+                        CrafterAction::MoveLeft
+                            | CrafterAction::MoveRight
+                            | CrafterAction::MoveUp
+                            | CrafterAction::MoveDown
+                    )
+                })
+        })
+}
+
+#[must_use]
+pub fn is_concrete_violation(violations: &[SegmentViolation]) -> bool {
+    violations.iter().any(|v| {
+        matches!(
+            v.violation,
+            CrafterViolation::MissingTable
+                | CrafterViolation::MissingFurnace
+                | CrafterViolation::MissingWoodPickaxe
+                | CrafterViolation::MissingStonePickaxe
+                | CrafterViolation::LowResource
+                | CrafterViolation::VitalsDepleted
+        )
+    })
+}
 
 #[must_use]
 pub fn next_subgoal(snap: &CrafterSnapshot) -> CrafterSubgoal {

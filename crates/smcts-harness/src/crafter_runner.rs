@@ -1,10 +1,17 @@
+use crate::a2ui::BackjumpArc;
+use crate::a2ui_build::{
+    build_continuous_latent, build_symbolic_strata, crafter_env_model, emit_step_frame,
+};
 use crate::config::{AblationConfig, BUDGET_LADDER};
 use crate::core_loop::{
     cem_config_for_rollout, find_or_alloc_query_cell, handle_refutation, is_cell_blocked,
     parse_rollout_directive, push_residual, record_budget_timeout, sync_cell_lit,
 };
-use crate::crafter_plan::{guided_segment, next_subgoal};
+use crate::crafter_plan::{
+    guided_segment, is_benign_facing_turn, is_concrete_violation, next_subgoal,
+};
 use crate::features::{calibrate_conformal, crafter_goal_anchor, crafter_snapshot_to_features};
+use crate::live_emitter::LiveEmitter;
 use crate::schemas::{
     crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
 };
@@ -16,50 +23,11 @@ use smcts_core::registers::PhaseKey;
 use smcts_core::types::{ActionId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation};
 use smcts_jepa::{CemPlanner, EpsilonLevel, encode_crafter};
-use smcts_verifier::{
-    CrafterAction, CrafterConfig, CrafterEnv, CrafterTask, CrafterViolation, SegmentViolation,
-};
+use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask};
 use std::time::Instant;
 
 fn action_to_id(a: CrafterAction) -> ActionId {
     ActionId(a.as_index() as u16)
-}
-
-fn is_benign_facing_turn(segment: &[CrafterAction], violations: &[SegmentViolation]) -> bool {
-    !violations.is_empty()
-        && violations.iter().all(|v| {
-            v.violation == CrafterViolation::BlockedTerrain
-                && matches!(
-                    v.action,
-                    CrafterAction::MoveLeft
-                        | CrafterAction::MoveRight
-                        | CrafterAction::MoveUp
-                        | CrafterAction::MoveDown
-                )
-                && segment.get(v.step_index + 1).is_some_and(|next| {
-                    !matches!(
-                        next,
-                        CrafterAction::MoveLeft
-                            | CrafterAction::MoveRight
-                            | CrafterAction::MoveUp
-                            | CrafterAction::MoveDown
-                    )
-                })
-        })
-}
-
-fn is_concrete_violation(violations: &[SegmentViolation]) -> bool {
-    violations.iter().any(|v| {
-        matches!(
-            v.violation,
-            CrafterViolation::MissingTable
-                | CrafterViolation::MissingFurnace
-                | CrafterViolation::MissingWoodPickaxe
-                | CrafterViolation::MissingStonePickaxe
-                | CrafterViolation::LowResource
-                | CrafterViolation::VitalsDepleted
-        )
-    })
 }
 
 pub fn run_crafter_ladder(
@@ -68,6 +36,18 @@ pub fn run_crafter_ladder(
     epsilon: EpsilonLevel,
     max_budget: u32,
     seed: u64,
+) -> Result<Vec<PilotRecord>, String> {
+    run_crafter_ladder_live(task, config, epsilon, max_budget, seed, None, 0)
+}
+
+pub fn run_crafter_ladder_live(
+    task: CrafterTask,
+    config: AblationConfig,
+    epsilon: EpsilonLevel,
+    max_budget: u32,
+    seed: u64,
+    mut emitter: Option<&mut LiveEmitter>,
+    step_delay_ms: u64,
 ) -> Result<Vec<PilotRecord>, String> {
     let ladder: Vec<u32> = BUDGET_LADDER
         .iter()
@@ -88,6 +68,7 @@ pub fn run_crafter_ladder(
     let mut predictor_evals = 0usize;
     let mut verifier_calls = 0usize;
     let mut ood_events = 0usize;
+    let mut last_cut: Option<BackjumpArc> = None;
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), task_goal_fluent(task)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
@@ -135,7 +116,8 @@ pub fn run_crafter_ladder(
 
             let cem_cfg = cem_config_for_rollout(&rctx, pending_mid_lit, 3, 17);
             pending_mid_lit = None;
-            let cem = CemPlanner::new(cem_cfg, config.energy_config(margin));
+            let energy_cfg = config.energy_config(margin);
+            let cem = CemPlanner::new(cem_cfg, energy_cfg);
             let cem_seed = seed
                 .wrapping_mul(0x9e37_79b9)
                 .wrapping_add(u64::from(total_iters));
@@ -276,7 +258,7 @@ pub fn run_crafter_ladder(
                     z_good = encode_crafter(&crafter_snapshot_to_features(&gcheck.final_snapshot));
                 }
                 let spurious = !is_concrete_violation(&check.violations) || cell_blocked;
-                pending_mid_lit = handle_refutation(
+                let (mid, cut) = handle_refutation(
                     &mut core,
                     &mut registry,
                     config,
@@ -288,6 +270,41 @@ pub fn run_crafter_ladder(
                     spurious,
                     &mut symbolic_ns,
                 )?;
+                pending_mid_lit = mid;
+                if cut.is_some() {
+                    last_cut = cut;
+                }
+            }
+
+            if let Some(em) = emitter.as_deref_mut() {
+                let cur_snap = env.snapshot();
+                let cur_z = encode_crafter(&crafter_snapshot_to_features(&cur_snap));
+                emit_step_frame(
+                    Some(em),
+                    step_delay_ms,
+                    "crafter_step",
+                    "Grid2D",
+                    crafter_env_model(&env, &cur_snap),
+                    build_symbolic_strata(&core, &registry, last_cut.clone()),
+                    build_continuous_latent(
+                        &cur_z,
+                        &mu_prior,
+                        &anchor,
+                        &rctx.exclusions,
+                        &cem_out,
+                        &energy_cfg,
+                        ood_events,
+                    ),
+                    format!(
+                        "crafter:{task:?} {} eps={}",
+                        config.as_str(),
+                        epsilon.as_f64()
+                    ),
+                    config.as_str(),
+                    epsilon.as_f64(),
+                    cur_snap.solved,
+                    serde_json::json!({"step": cur_snap.step, "solved": cur_snap.solved}),
+                );
             }
         }
 
