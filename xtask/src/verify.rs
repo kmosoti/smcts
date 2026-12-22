@@ -1,4 +1,4 @@
-use crate::{arch, trust_boundary};
+use crate::{arch, ledger, trust_boundary};
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -36,10 +36,10 @@ pub fn run(root: &Path) -> Result<(), String> {
     )?;
     run_cargo(root, &["test", "--workspace", "--locked"], &[])?;
     arch::run(root)?;
-    if let Ok(base) = env::var("BASE_REF")
-        && !base.is_empty()
-    {
-        trust_boundary::run(root, Some(&base))?;
+    let base_ref = env::var("BASE_REF").ok().filter(|s| !s.is_empty());
+    ledger::run(root, base_ref.as_deref())?;
+    if let Some(ref base) = base_ref {
+        trust_boundary::run(root, Some(base))?;
     }
     Ok(())
 }
