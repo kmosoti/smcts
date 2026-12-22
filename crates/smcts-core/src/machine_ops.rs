@@ -47,12 +47,18 @@ impl SmctsCore {
                 cell_id,
             } => self.on_budget_timeout(budget, blocking_lits, cell_id)?,
             Observation::RefinedCells {
-                parent_cell: _,
+                parent_cell,
                 child_cells,
                 resolved,
                 refutation_lits,
                 exactness,
-            } => self.on_refined_cells(child_cells, resolved, refutation_lits, exactness)?,
+            } => self.on_refined_cells(
+                parent_cell,
+                child_cells,
+                resolved,
+                refutation_lits,
+                exactness,
+            )?,
         };
 
         if !matches!(self.mode, Mode::Halt(_)) && self.stats.steps >= self.config.max_steps {

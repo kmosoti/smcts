@@ -60,7 +60,7 @@ pub fn dist_box_padded(z: &LatentVec, box_c: &ExclusionBox, conformal_radius: f3
     } else {
         0.0
     };
-    let pad = margin + radius;
+    let pad = margin.max(radius);
     let mut sq_sum = 0.0f32;
     for ((&zi, &lo), &hi) in z.iter().zip(box_c.lo.iter()).zip(box_c.hi.iter()) {
         let lo_p = lo.min(hi) - pad;
@@ -135,6 +135,15 @@ pub fn evaluate_energy_with_goal(
             .sum();
         repulse + e_goal
     }
+}
+
+#[must_use]
+pub fn point_in_exclusion_padded(
+    z: &LatentVec,
+    box_c: &ExclusionBox,
+    conformal_radius: f32,
+) -> bool {
+    dist_box_padded(z, box_c, conformal_radius) <= 0.0
 }
 
 #[must_use]

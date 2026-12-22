@@ -22,7 +22,8 @@ impl SmctsCore {
             return Err(CoreError::InvalidObservation);
         }
         if spurious_candidate
-            && self.stats.cegar_splits < u32::from(self.config.cegar_d_max)
+            && self.cell_depth(cell_id.unwrap_or(CellId(u32::MAX))) < self.config.cegar_d_max
+            && self.stats.cegar_splits < self.config.max_steps
             && let Some(cid) = cell_id
         {
             self.pending_refine = Some((cid, conflict_lits));
@@ -61,6 +62,7 @@ impl SmctsCore {
 
     pub(crate) fn on_refined_cells(
         &mut self,
+        parent_cell: CellId,
         child_cells: Vec<CellId>,
         _resolved: bool,
         refutation_lits: Option<Vec<Lit>>,
@@ -70,11 +72,15 @@ impl SmctsCore {
             return Err(CoreError::InvalidObservation);
         }
         self.pending_refine = None;
-        for cid in child_cells {
-            self.arena.register(AtomKind::Cell(cid));
+        if !child_cells.is_empty() {
+            let next_depth = self.cell_depth(parent_cell).saturating_add(1);
+            for cid in child_cells {
+                self.arena.register(AtomKind::Cell(cid));
+                self.cell_depths.insert(cid, next_depth);
+            }
+            self.stats.cegar_splits = self.stats.cegar_splits.saturating_add(1);
         }
         self.provenance.sync_with_arena(&self.arena);
-        self.stats.cegar_splits = self.stats.cegar_splits.saturating_add(1);
 
         if let Some(lits) = refutation_lits {
             return self.resolve_conflict_lits(lits, exactness);

@@ -1,5 +1,9 @@
+use crate::core_mode::CoreModulationWeights;
 use crate::embed::{LATENT_DIM, LatentVec};
-pub use crate::sigreg::{fit_orthogonal_projector, sigreg_diagnostics_from_latents};
+pub use crate::sigreg::{
+    fit_orthogonal_projector, fit_pca_projector, sigreg_diagnostics_from_latents,
+};
+pub use crate::weights::{DenseWeights, NormWeights};
 use serde::{Deserialize, Serialize};
 
 pub const NEURAL_CKPT_SCHEMA: &str = "smcts.jepa.ckpt.v1";
@@ -14,92 +18,6 @@ pub struct NeuralArchConfig {
     pub hidden_dim: usize,
     pub latent_dim: usize,
     pub action_dim: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DenseWeights {
-    pub rows: usize,
-    pub cols: usize,
-    pub weight: Vec<f32>,
-    pub bias: Vec<f32>,
-}
-
-impl DenseWeights {
-    pub fn validate(
-        &self,
-        expected_rows: usize,
-        expected_cols: usize,
-        tag: &str,
-    ) -> Result<(), String> {
-        if self.rows != expected_rows || self.cols != expected_cols {
-            return Err(format!(
-                "{tag}: shape mismatch ({}x{} != {}x{})",
-                self.rows, self.cols, expected_rows, expected_cols
-            ));
-        }
-        if self.weight.len() != self.rows * self.cols {
-            return Err(format!("{tag}: weight len mismatch"));
-        }
-        if self.bias.len() != self.cols {
-            return Err(format!("{tag}: bias len mismatch"));
-        }
-        if !self
-            .weight
-            .iter()
-            .chain(self.bias.iter())
-            .all(|v| v.is_finite())
-        {
-            return Err(format!("{tag}: non-finite parameter"));
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn forward(&self, x: &[f32]) -> Vec<f32> {
-        let mut out = self.bias.clone();
-        for (r, &xr) in x.iter().enumerate().take(self.rows) {
-            let row = &self.weight[r * self.cols..(r + 1) * self.cols];
-            for (dst, &w) in out.iter_mut().zip(row.iter()) {
-                *dst += xr * w;
-            }
-        }
-        out
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NormWeights {
-    pub gamma: Vec<f32>,
-    pub beta: Vec<f32>,
-}
-
-impl NormWeights {
-    pub fn validate(&self, dim: usize, tag: &str) -> Result<(), String> {
-        if self.gamma.len() != dim || self.beta.len() != dim {
-            return Err(format!("{tag}: norm len mismatch"));
-        }
-        if !self
-            .gamma
-            .iter()
-            .chain(self.beta.iter())
-            .all(|v| v.is_finite())
-        {
-            return Err(format!("{tag}: non-finite norm parameter"));
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn forward(&self, x: &[f32]) -> Vec<f32> {
-        let n = x.len().max(1) as f32;
-        let mean = x.iter().copied().sum::<f32>() / n;
-        let var = x.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n;
-        let inv_std = 1.0 / (var + 1e-5).sqrt();
-        x.iter()
-            .enumerate()
-            .map(|(i, &v)| (v - mean) * inv_std * self.gamma[i] + self.beta[i])
-            .collect()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -117,6 +35,7 @@ pub struct NeuralStepOutput {
     pub reward: f32,
     pub feasibility_prob: f32,
     pub progress_readout: f32,
+    pub denoiser_penalty: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +59,24 @@ pub struct JepaCheckpoint {
     pub d_cal_quantile: f32,
     pub d_cal_residuals_count: usize,
     pub sigreg_stats: SigRegNormStats,
+    #[serde(default)]
+    pub d_cal_linf_quantile: f32,
+    #[serde(default)]
+    pub core_mode: String,
+    #[serde(default)]
+    pub rollout_horizon: usize,
+    #[serde(default)]
+    pub input_noise_std: f32,
+    #[serde(default)]
+    pub denoiser_weight: f32,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub feas_temperature: f32,
+    #[serde(default)]
+    pub denoiser_head: Option<DenseWeights>,
+    #[serde(default)]
+    pub film_params: Option<CoreModulationWeights>,
 }
 
 fn gelu_scalar(x: f32) -> f32 {
@@ -194,6 +131,12 @@ impl JepaCheckpoint {
         self.pred_out
             .validate(a.hidden_dim, a.latent_dim, "pred_out")?;
         self.head_rf.validate(a.latent_dim, 2, "head_rf")?;
+        if let Some(ref dh) = self.denoiser_head {
+            dh.validate(a.latent_dim, 1, "denoiser_head")?;
+        }
+        if let Some(ref fp) = self.film_params {
+            fp.validate(a.latent_dim)?;
+        }
         if self.proj_w.len() != LATENT_DIM * NEURAL_LATENT_DIM {
             return Err("proj_w length mismatch".to_string());
         }
@@ -201,6 +144,24 @@ impl JepaCheckpoint {
             return Err("invalid d_cal_quantile".to_string());
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn effective_linf_quantile(&self) -> f32 {
+        if self.d_cal_linf_quantile.is_finite() && self.d_cal_linf_quantile > 0.0 {
+            self.d_cal_linf_quantile
+        } else {
+            self.d_cal_quantile
+        }
+    }
+
+    #[must_use]
+    pub fn effective_feas_temp(&self) -> f32 {
+        if self.feas_temperature.is_finite() && self.feas_temperature > 0.0 {
+            self.feas_temperature
+        } else {
+            1.0
+        }
     }
 
     #[must_use]
@@ -218,10 +179,23 @@ impl JepaCheckpoint {
             + norm(&self.pln2)
             + lin(&self.pred_out)
             + lin(&self.head_rf)
+            + self.denoiser_head.as_ref().map_or(0, lin)
+            + self.film_params.as_ref().map_or(0, |f| {
+                f.domain_gamma.len() + f.domain_beta.len() + lin(&f.gate_w) + lin(&f.value_w)
+            })
     }
 
     #[must_use]
     pub fn encode_cpu(&self, obs: &[f32; OBS_INPUT_DIM]) -> [f32; NEURAL_LATENT_DIM] {
+        self.encode_cpu_domain(obs, 0)
+    }
+
+    #[must_use]
+    pub fn encode_cpu_domain(
+        &self,
+        obs: &[f32; OBS_INPUT_DIM],
+        domain_id: u8,
+    ) -> [f32; NEURAL_LATENT_DIM] {
         let h1: Vec<f32> = self
             .ln1
             .forward(&self.enc1.forward(obs))
@@ -234,7 +208,10 @@ impl JepaCheckpoint {
             .zip(h1.iter())
             .map(|(v, &r)| gelu_scalar(v) + r)
             .collect();
-        let z_vec = self.enc_out.forward(&h2);
+        let mut z_vec = self.enc_out.forward(&h2);
+        if let Some(ref fp) = self.film_params {
+            z_vec = fp.apply_cpu(&z_vec, domain_id);
+        }
         let mut z = [0.0f32; NEURAL_LATENT_DIM];
         for (dst, &src) in z.iter_mut().zip(z_vec.iter()) {
             *dst = src;
@@ -248,10 +225,19 @@ impl JepaCheckpoint {
         z: &[f32; NEURAL_LATENT_DIM],
         action: usize,
     ) -> NeuralStepOutput {
+        self.predict_step_cpu_domain(z, action, 0)
+    }
+
+    #[must_use]
+    pub fn predict_step_cpu_domain(
+        &self,
+        z: &[f32; NEURAL_LATENT_DIM],
+        action: usize,
+        domain_id: u8,
+    ) -> NeuralStepOutput {
         let mut inp = [0.0f32; NEURAL_LATENT_DIM + ACTION_DIM];
         inp[..NEURAL_LATENT_DIM].copy_from_slice(z);
         inp[NEURAL_LATENT_DIM + (action % ACTION_DIM)] = 1.0;
-
         let h1: Vec<f32> = self
             .pln1
             .forward(&self.pred1.forward(&inp))
@@ -264,22 +250,31 @@ impl JepaCheckpoint {
             .zip(h1.iter())
             .map(|(v, &r)| gelu_scalar(v) + r)
             .collect();
-        let dz = self.pred_out.forward(&h2);
+        let mut dz = self.pred_out.forward(&h2);
+        if let Some(ref fp) = self.film_params {
+            dz = fp.apply_cpu(&dz, domain_id);
+        }
         let mut z_next = [0.0f32; NEURAL_LATENT_DIM];
         for ((dst, &zi), &di) in z_next.iter_mut().zip(z.iter()).zip(dz.iter()) {
             *dst = zi + di;
         }
         let rf = self.head_rf.forward(&z_next);
+        let temp = self.effective_feas_temp();
         let prog = z_next[PROGRESS_SLICE_START..NEURAL_LATENT_DIM]
             .iter()
             .copied()
             .sum::<f32>()
             / (NEURAL_LATENT_DIM - PROGRESS_SLICE_START) as f32;
+        let denoiser_penalty = self
+            .denoiser_head
+            .as_ref()
+            .map_or(0.0, |dh| dh.forward(&z_next)[0].max(0.0));
         NeuralStepOutput {
             z_next,
             reward: rf[0],
-            feasibility_prob: sigmoid_scalar(rf[1]),
+            feasibility_prob: sigmoid_scalar(rf[1] / temp),
             progress_readout: sigmoid_scalar(prog),
+            denoiser_penalty,
         }
     }
 
@@ -293,5 +288,11 @@ impl JepaCheckpoint {
             *slot = ((dot - self.proj_lo[row_idx]) / span).clamp(0.0, 1.0);
         }
         out
+    }
+
+    /// Deterministically initialized random checkpoint for the `UNTRAINED` control.
+    #[must_use]
+    pub fn untrained_seeded(arch: NeuralArchConfig, seed: u64) -> Self {
+        crate::core_mode::build_untrained_checkpoint(arch, seed)
     }
 }

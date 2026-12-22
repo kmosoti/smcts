@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub use crate::machine_types::{
@@ -42,6 +43,7 @@ pub struct SmctsCore {
     pub(crate) pending_actions: Vec<ActionId>,
     pub(crate) pending_cells: Vec<CellId>,
     pub(crate) pending_refine: Option<(CellId, Vec<Lit>)>,
+    pub(crate) cell_depths: BTreeMap<CellId, u8>,
     pub(crate) stats: CoreStats,
 }
 
@@ -67,6 +69,7 @@ impl SmctsCore {
             pending_actions: Vec::new(),
             pending_cells: Vec::new(),
             pending_refine: None,
+            cell_depths: BTreeMap::new(),
             stats: CoreStats::default(),
         }
     }
@@ -192,5 +195,10 @@ impl SmctsCore {
     #[must_use]
     pub fn goal_lits(&self) -> &[Lit] {
         &self.goal_lits
+    }
+
+    #[must_use]
+    pub fn cell_depth(&self, id: CellId) -> u8 {
+        self.cell_depths.get(&id).copied().unwrap_or(0)
     }
 }
