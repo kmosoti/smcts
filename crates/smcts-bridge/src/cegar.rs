@@ -48,14 +48,14 @@ pub fn classify_and_refine(
         }
     }
 
+    if neg_count == 0 {
+        return Err(BridgeError::NoInfeasibleWitness);
+    }
     if pos_count == 0 {
         return Ok(CegarOutcome::ConcreteRefutation {
             cell_id: cell.id,
             exactness: Exactness::Proved,
         });
-    }
-    if neg_count == 0 {
-        return Err(BridgeError::NoInfeasibleWitness);
     }
     if cell.depth >= D_MAX {
         return Ok(CegarOutcome::ConcreteRefutation {
@@ -66,38 +66,52 @@ pub fn classify_and_refine(
 
     let pos_n = pos_count as f64;
     let neg_n = neg_count as f64;
-    let mut best_dim = 0usize;
+    let min_width = f32::EPSILON * 4.0;
+    let mut best_dim: Option<usize> = None;
     let mut best_score = -1.0f64;
 
     for dim in 0..CELL_DIM {
-        let span = f64::from((cell.hi[dim] - cell.lo[dim]).abs()).max(1e-6);
+        let width = (cell.hi[dim] - cell.lo[dim]).abs();
+        if width <= min_width {
+            continue;
+        }
+        let span = f64::from(width);
         let mean_pos = pos_sum[dim] / pos_n;
         let mean_neg = neg_sum[dim] / neg_n;
         let score = (mean_pos - mean_neg).abs() / span;
         if score > best_score {
             best_score = score;
-            best_dim = dim;
+            best_dim = Some(dim);
         }
     }
+
+    let Some(mut chosen_dim) = best_dim else {
+        return Ok(CegarOutcome::ConcreteRefutation {
+            cell_id: cell.id,
+            exactness: Exactness::Budget(0),
+        });
+    };
 
     if best_score <= 1e-6 {
-        let mut widest_dim = 0usize;
         let mut widest_span = -1.0f64;
         for dim in 0..CELL_DIM {
-            let span = f64::from((cell.hi[dim] - cell.lo[dim]).abs());
+            let width = (cell.hi[dim] - cell.lo[dim]).abs();
+            if width <= min_width {
+                continue;
+            }
+            let span = f64::from(width);
             if span > widest_span {
                 widest_span = span;
-                widest_dim = dim;
+                chosen_dim = dim;
             }
         }
-        best_dim = widest_dim;
     }
 
-    let (left, right) = cell.bisect(best_dim, left_id, right_id)?;
+    let (left, right) = cell.bisect(chosen_dim, left_id, right_id)?;
     Ok(CegarOutcome::SpuriousSplit {
         parent: cell.id,
         left,
         right,
-        split_dim: best_dim,
+        split_dim: chosen_dim,
     })
 }
