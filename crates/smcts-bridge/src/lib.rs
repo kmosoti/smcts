@@ -7,9 +7,9 @@ pub mod cegar;
 pub mod cell;
 pub mod conformal;
 
-pub use cegar::{CegarOutcome, classify_and_refine};
+pub use cegar::{CegarOutcome, CegarPolicy, classify_and_refine, classify_and_refine_with_policy};
 pub use cell::{CELL_DIM, CellRegistry, D_MAX, HyperCell};
-pub use conformal::ConformalCalibrator;
+pub use conformal::{ConformalCalibrator, ConformalSchedule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeReady {
