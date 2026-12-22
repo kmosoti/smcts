@@ -8,7 +8,7 @@ use crate::neural_burn::{
     select_device, sigreg_epps_pulley_loss,
 };
 use crate::train_rollout::{
-    build_act_tensor, build_obs_tensor, build_rollout_sequences, calibrate_d_cal,
+    CalibContext, build_act_tensor, build_obs_tensor, build_rollout_sequences, calibrate_d_cal,
     compute_rollout_loss, encode_all_latents, eval_validation_full,
 };
 use crate::world_model::splitmix64;
@@ -287,13 +287,15 @@ pub fn train_and_calibrate_phase1a(
     )?;
     let cal = calibrate_d_cal(
         &model,
-        &prelim,
-        d_cal,
-        cal_domains,
-        use_film,
-        bs,
-        &device,
-        opts.rollout_horizon.max(5),
+        &CalibContext {
+            prelim: &prelim,
+            d_cal,
+            cal_domains,
+            use_film,
+            batch_size: bs,
+            device: &device,
+            horizon: opts.rollout_horizon.max(5),
+        },
     )?;
     let mut ckpt = prelim;
     ckpt.d_cal_quantile = cal.l2_quantile;

@@ -86,43 +86,55 @@ pub struct CalibMetrics {
     pub residuals_count: usize,
 }
 
+pub struct CalibContext<'a> {
+    pub prelim: &'a JepaCheckpoint,
+    pub d_cal: &'a [TrainSample],
+    pub cal_domains: &'a [u8],
+    pub use_film: bool,
+    pub batch_size: usize,
+    pub device: &'a Device,
+    pub horizon: usize,
+}
+
 /// Evaluates full `d_cal` split for both L2 and L_inf conformal quantiles plus feasibility temp.
 pub fn calibrate_d_cal(
     model: &NeuralJepaModel,
-    prelim: &JepaCheckpoint,
-    d_cal: &[TrainSample],
-    cal_domains: &[u8],
-    use_film: bool,
-    batch_size: usize,
-    device: &Device,
-    horizon: usize,
+    ctx: &CalibContext<'_>,
 ) -> Result<CalibMetrics, String> {
-    let mut l2_res = Vec::with_capacity(d_cal.len());
-    let mut linf_res = Vec::with_capacity(d_cal.len());
-    let mut logits = Vec::with_capacity(d_cal.len());
-    let mut labels = Vec::with_capacity(d_cal.len());
+    let mut l2_res = Vec::with_capacity(ctx.d_cal.len());
+    let mut linf_res = Vec::with_capacity(ctx.d_cal.len());
+    let mut logits = Vec::with_capacity(ctx.d_cal.len());
+    let mut labels = Vec::with_capacity(ctx.d_cal.len());
 
     let mut pos = 0usize;
-    let bs = batch_size.max(8);
-    while pos < d_cal.len() {
-        let end = (pos + bs).min(d_cal.len());
+    let bs = ctx.batch_size.max(8);
+    while pos < ctx.d_cal.len() {
+        let end = (pos + bs).min(ctx.d_cal.len());
         let idxs: Vec<usize> = (pos..end).collect();
         let mut obs_f = Vec::with_capacity(idxs.len() * OBS_INPUT_DIM);
         let mut nxt_f = Vec::with_capacity(idxs.len() * OBS_INPUT_DIM);
         let mut act_f = vec![0.0f32; idxs.len() * ACTION_DIM];
         let mut dom_f = Vec::with_capacity(idxs.len());
         for (row, &i) in idxs.iter().enumerate() {
-            obs_f.extend_from_slice(&d_cal[i].obs);
-            nxt_f.extend_from_slice(&d_cal[i].next_obs);
-            act_f[row * ACTION_DIM + (d_cal[i].action % ACTION_DIM)] = 1.0;
-            dom_f.push(cal_domains.get(i).copied().unwrap_or(0));
-            labels.push(d_cal[i].feasible);
+            obs_f.extend_from_slice(&ctx.d_cal[i].obs);
+            nxt_f.extend_from_slice(&ctx.d_cal[i].next_obs);
+            act_f[row * ACTION_DIM + (ctx.d_cal[i].action % ACTION_DIM)] = 1.0;
+            dom_f.push(ctx.cal_domains.get(i).copied().unwrap_or(0));
+            labels.push(ctx.d_cal[i].feasible);
         }
-        let x = Tensor::<2>::from_data(TensorData::new(obs_f, [idxs.len(), OBS_INPUT_DIM]), device);
-        let xn =
-            Tensor::<2>::from_data(TensorData::new(nxt_f, [idxs.len(), OBS_INPUT_DIM]), device);
-        let a = Tensor::<2>::from_data(TensorData::new(act_f, [idxs.len(), ACTION_DIM]), device);
-        let doh = use_film.then(|| crate::neural_burn::domain_onehot_tensor(&dom_f, device));
+        let x = Tensor::<2>::from_data(
+            TensorData::new(obs_f, [idxs.len(), OBS_INPUT_DIM]),
+            ctx.device,
+        );
+        let xn = Tensor::<2>::from_data(
+            TensorData::new(nxt_f, [idxs.len(), OBS_INPUT_DIM]),
+            ctx.device,
+        );
+        let a =
+            Tensor::<2>::from_data(TensorData::new(act_f, [idxs.len(), ACTION_DIM]), ctx.device);
+        let doh = ctx
+            .use_film
+            .then(|| crate::neural_burn::domain_onehot_tensor(&dom_f, ctx.device));
         let cz = model.encode_mod(x, doh.as_ref()).detach();
         let cnext = model.encode_mod(xn, doh.as_ref()).detach();
         let (cpred, rf) = model.predict_mod(cz, a, doh.as_ref());
@@ -146,8 +158,8 @@ pub fn calibrate_d_cal(
             .zip(t_sl.as_chunks::<NEURAL_LATENT_DIM>().0.iter())
             .enumerate()
         {
-            let pc = prelim.project_to_cell(pa);
-            let tc = prelim.project_to_cell(ta);
+            let pc = ctx.prelim.project_to_cell(pa);
+            let tc = ctx.prelim.project_to_cell(ta);
             let mut sq = 0.0f32;
             let mut linf = 0.0f32;
             for (&pv, &tv) in pc.iter().zip(tc.iter()) {
@@ -164,7 +176,7 @@ pub fn calibrate_d_cal(
         pos = end;
     }
 
-    let h = horizon.max(1);
+    let h = ctx.horizon.max(1);
     Ok(CalibMetrics {
         l2_quantile: split_conformal_quantile_slice(&l2_res, 0.10, h),
         linf_quantile: split_conformal_quantile_slice(&linf_res, 0.10, h),
