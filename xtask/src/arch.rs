@@ -38,7 +38,7 @@ const CRATES: &[CrateSpec] = &[
         rel: "crates/smcts-jepa",
         name: "smcts-jepa",
         allowed_ws: &[],
-        allowed_ext: &["rand", "rand_chacha", "serde"],
+        allowed_ext: &["burn", "rand", "rand_chacha", "serde"],
         allowed_dev: &["proptest"],
         require_no_std: false,
         require_forbid_unsafe: false,

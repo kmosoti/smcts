@@ -6,7 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+neural-burn = ["dep:burn"]
+neural-cuda = ["neural-burn", "burn/cuda"]
+
 [dependencies]
+burn = { workspace = true, optional = true }
 rand.workspace = true
 rand_chacha.workspace = true
 serde.workspace = true

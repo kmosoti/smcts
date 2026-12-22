@@ -27,6 +27,7 @@ smcts-core = { path = "crates/smcts-core" }
 smcts-verifier = { path = "crates/smcts-verifier" }
 smcts-jepa = { path = "crates/smcts-jepa" }
 smcts-bridge = { path = "crates/smcts-bridge" }
+burn = { version = "0.22.1", default-features = false, features = ["std", "autodiff", "flex", "optim"] }
 rand = "0.9"
 rand_chacha = "0.9"
 serde = { version = "1", features = ["derive"] }
