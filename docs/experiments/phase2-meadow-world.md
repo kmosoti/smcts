@@ -133,3 +133,29 @@ The traits were designed by hand, so selection found strategies and conventions,
 ## Next step
 
 Replace the hand-made policy with a small learned one, keep the exact belief tracker as the reference to beat, use three rules, and add an outsider exam. That is `X10`, with arm (c) paid as in point 4.
+
+## Amendment: version 3, scale and the learned instinct (fixed before its implementation)
+
+Two aims: a world that grows without losing what versions 1 and 2 showed, and a first test of the project's own neural model inside it.
+
+**Scale.** Map side, number of bodies, herbs, and turns become settings. Density stays that of the 9 x 9 map unless stated (4 bodies and 14 herbs per 81 tiles). Senses stay local, so cost per agent should not depend on map size.
+
+**Regions.** A larger copy of the same map contains nothing new. The map can therefore be split into regions, each with its own hidden law. Nobody can visit them all, the exam covers every region, and agents may tell each other about places the listener has not seen.
+
+**Instinct.** The existing `smcts-jepa` model, unchanged: 200 inputs, 17 action slots, policy head. The inputs are a 7 x 7 view centred on the agent, four channels per tile (herb, believed danger, body, wall), plus four summary values. The view never mentions map size. It is trained by imitation of the hand-made player on 9 x 9 maps only, and picks actions by sampling its policy. It does not plan. The exact belief tracker still supplies the danger values.
+
+**Denoising.** In the `t9` checkpoint `input_noise_std` is 0, and the "denoiser" head predicts the size of the model's own prediction error. It has never been trained to see through noise. Here *fog* adds Gaussian noise to the 200 inputs, and a model trained with input noise is compared with one trained without.
+
+| Gate | Passes when |
+|---|---|
+| **S1 No regression** | The recorded version 1 gates, version 2 gates, and Brier gates reproduce byte for byte after the rewrite |
+| **S2 Cost** | Time per agent-turn on a 65 x 65 map is at most twice that on 9 x 9, same density, one region |
+| **S3 Discoveries survive scale** | At 33 x 33 under the Brier exam: watching beats alone, taught beats watching, aimed beats unaimed, different siblings beat clones (8 kinds each), all with intervals above 0; and random speech does not beat silence |
+| **S4 Bigger means more to say** | At 33 x 33 and 180 turns, speech minus silence is larger with nine regions than with one, interval above 0 |
+| **O1 Outsider exam** | Every evolved population with an inverted code (`understood > 0.1`, honesty below 0.5) leaves an outside honest-trusting newcomer worse off than silent veterans do, and no honest working population does |
+| **N1 Instinct works** | It earns at least 80% of the hand-made player's food at 9 x 9 |
+| **N2 Instinct transfers** | At 33 x 33 and 65 x 65 that share is at most 10 points lower than at 9 x 9, with no retraining |
+| **N3 Denoising helps** | At fog 0.5 the noise-trained instinct earns more food than the clean-trained one, interval above 0, and loses at most 10% of its food at fog 0 |
+| **N4 Rulebook helps** | Forbidding impossible moves and herbs believed too dangerous lowers deaths, interval below 0, without lowering food |
+
+Neural gates use three training seeds and must hold for each. Seeds: scale from `500000`, outsider from `300000` (the recorded populations), training from `600000`, neural evaluation from `700000`. None overlap the project's sealed ranges.
