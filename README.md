@@ -77,7 +77,7 @@ verification/       # Trust-boundary policy and the `set.mm` propositional fixtu
 - [Phase 2 Iteration Proposal](docs/experiments/phase2-iteration-proposal.md) (not adopted) and [Egg Incubation World: What Holds Up](docs/experiments/phase2-egg-corroboration.md)
 - [Discovery Register](docs/experiments/DISCOVERIES.md): what we know and the test that protects it
 - [Meadow: a Shared World for Interacting Agents](docs/experiments/phase2-meadow-world.md) (exploratory)
-- [Minecraft Lane](docs/experiments/phase2-minecraft-lane.md) (proposal)
+- [Minecraft Lane](docs/experiments/phase2-minecraft-lane.md) (shelved)
 - [Citations](docs/evidence/citations.md)
 - [Linear Rebase and Frozen-Proof ADR](docs/adr/0001-linear-rebase-frozen-proof.md)
 - [Phase 0 Gray-Area Resolutions](docs/adr/0002-phase0-gray-areas.md)
