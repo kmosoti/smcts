@@ -216,12 +216,14 @@ fn ema_linear(tgt: &mut Linear, src: &Linear, decay: f32) {
     tgt.weight = tgt
         .weight
         .clone()
-        .map(|w| (w.detach() * decay + src_w * one_m).detach());
+        .map(|w| (w.detach() * decay + src_w * one_m).detach())
+        .set_require_grad(false);
     if let (Some(tb), Some(sb)) = (tgt.bias.as_ref(), src.bias.as_ref()) {
         let sb_v = sb.val().detach();
         tgt.bias = Some(
             tb.clone()
-                .map(|b| (b.detach() * decay + sb_v * one_m).detach()),
+                .map(|b| (b.detach() * decay + sb_v * one_m).detach())
+                .set_require_grad(false),
         );
     }
 }
@@ -232,12 +234,14 @@ fn ema_norm(tgt: &mut LayerNorm, src: &LayerNorm, decay: f32) {
     tgt.gamma = tgt
         .gamma
         .clone()
-        .map(|g| (g.detach() * decay + sg * one_m).detach());
+        .map(|g| (g.detach() * decay + sg * one_m).detach())
+        .set_require_grad(false);
     if let (Some(tb), Some(sb)) = (tgt.beta.as_ref(), src.beta.as_ref()) {
         let sb_v = sb.val().detach();
         tgt.beta = Some(
             tb.clone()
-                .map(|b| (b.detach() * decay + sb_v * one_m).detach()),
+                .map(|b| (b.detach() * decay + sb_v * one_m).detach())
+                .set_require_grad(false),
         );
     }
 }

@@ -254,3 +254,97 @@ pub fn compute_step_loss(
     }
     total
 }
+
+pub fn train_and_calibrate(
+    train: &[crate::neural_train_types::TrainSample],
+    val: &[crate::neural_train_types::TrainSample],
+    d_cal: &[crate::neural_train_types::TrainSample],
+    cfg: &NeuralTrainConfig,
+) -> Result<
+    (
+        crate::checkpoint::JepaCheckpoint,
+        crate::neural_train_types::NeuralTrainReport,
+    ),
+    String,
+> {
+    train_and_calibrate_phase1a(
+        train,
+        &[],
+        val,
+        &[],
+        d_cal,
+        &[],
+        cfg,
+        &Phase1aTrainOpts::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn train_and_calibrate_phase1a(
+    train: &[crate::neural_train_types::TrainSample],
+    train_meta: &[(u64, u16, u8)],
+    val: &[crate::neural_train_types::TrainSample],
+    val_domains: &[u8],
+    d_cal: &[crate::neural_train_types::TrainSample],
+    cal_domains: &[u8],
+    cfg: &NeuralTrainConfig,
+    opts: &Phase1aTrainOpts,
+) -> Result<
+    (
+        crate::checkpoint::JepaCheckpoint,
+        crate::neural_train_types::NeuralTrainReport,
+    ),
+    String,
+> {
+    let empty_seeds = vec![0u64; train.len()];
+    train_and_calibrate_seeded(
+        train,
+        train_meta,
+        &empty_seeds,
+        val,
+        val_domains,
+        d_cal,
+        cal_domains,
+        cfg,
+        opts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn train_and_calibrate_seeded(
+    train: &[crate::neural_train_types::TrainSample],
+    train_meta: &[(u64, u16, u8)],
+    train_seeds: &[u64],
+    val: &[crate::neural_train_types::TrainSample],
+    val_domains: &[u8],
+    d_cal: &[crate::neural_train_types::TrainSample],
+    cal_domains: &[u8],
+    cfg: &NeuralTrainConfig,
+    opts: &Phase1aTrainOpts,
+) -> Result<
+    (
+        crate::checkpoint::JepaCheckpoint,
+        crate::neural_train_types::NeuralTrainReport,
+    ),
+    String,
+> {
+    let train_r: Vec<RichTrainSample> = train.iter().map(RichTrainSample::from).collect();
+    let val_r: Vec<RichTrainSample> = val.iter().map(RichTrainSample::from).collect();
+    let cal_r: Vec<RichTrainSample> = d_cal.iter().map(RichTrainSample::from).collect();
+    let ext = Phase1bTrainOpts {
+        lambda_moment: 0.0,
+        ..Phase1bTrainOpts::default()
+    };
+    crate::neural_train::train_and_calibrate_rich(
+        &train_r,
+        train_meta,
+        train_seeds,
+        &val_r,
+        val_domains,
+        &cal_r,
+        cal_domains,
+        cfg,
+        opts,
+        &ext,
+    )
+}
