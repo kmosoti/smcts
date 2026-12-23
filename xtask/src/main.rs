@@ -35,10 +35,13 @@ fn run() -> Result<(), String> {
             trust_boundary::run(&root, flag_value(&args, "--base"))
         }
         Some("verify") => verify::run(&root),
+        Some("policy") => verify::run_policy(&root),
+        Some("test") => verify::run_test(&root),
+        Some("neural") => verify::run_neural(&root),
         Some("ci") => verify::run_ci(&root),
         Some("soak") => soak::run(&root),
         _ => Err(
-            "usage: xtask <arch|ledger-check|check-trust-boundary|verify-slice|verify|ci|soak>"
+            "usage: xtask <arch|ledger-check|check-trust-boundary|verify-slice|verify|policy|test|neural|ci|soak>"
                 .to_string(),
         ),
     }
