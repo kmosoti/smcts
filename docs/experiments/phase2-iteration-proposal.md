@@ -43,8 +43,11 @@ This separates two things `cegar.rs` merges today, where one failure is labelled
 | `X7` | Score every task: matched tasks for step ratio, plus a mean that charges unsolved tasks the full budget | either measure fails to improve |
 | **`X8`** (new) | Incubation with retention beats the same total calls spent directly on the exam | no gain in solved exam tasks at equal total calls |
 | **`X9`** (new) | A learned architect beats the random architect at equal calls | no gain, or gain only on its own statements |
+| **`X10`** (new) | Siblings raised on different experience, at equal total compute: (a) one model alone, (b) siblings pooling verified solutions, (c) siblings teaching each other, paid by the student's later solo exam | (b) does not beat (a): the shared-lives idea fails. (c) does not beat (b): interaction adds nothing beyond sharing data |
 
 `X8` charges study time. The spike did not: each run spent about 180,000 study calls, close to the exam's own ceiling of 224,000, for a gain of 0 to 6 tasks. This is a deliberately hard test. Report the break-even number of exam tasks next to the verdict.
+
+Evidence behind `X10`, from the Phase 1-B files (288 Crafter episodes, `B0`, largest budget): checkpoints far behind `t9` (`r3`, `t1`) solve **no** episode that `t9` fails, while near-equals (`t5`, and `t8` with two seeds) solve 18, 27, and 21 that it fails. Useful partners are peers with a different history, not ancestors. The early checkpoints also ran with weaker planning settings, so this is suggestive only. The candidate world for `X10` is [Meadow](phase2-meadow-world.md).
 
 ## Waves
 
