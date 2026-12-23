@@ -1,6 +1,14 @@
 # Minecraft Lane: What It Would Take
 
-Status: **proposal, nothing built.** Facts were read from the source of [Horizon](https://github.com/horizon-rust/horizon) at `9eb978a0` and [Azalea](https://github.com/azalea-rs/azalea) at `2eb043f`, both from December 2026. No server was run: it needs game files from an owned copy of Minecraft, and the container used here cannot reach Mojang's hosts.
+Status: **shelved** by the project owner as a distraction. It would mostly test bot plumbing, not the mind. Meadow and Metamath stay the working worlds.
+
+What a short trial found before it stopped, in case it is ever reopened:
+
+- Azalea bots joined a local [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server (Rust, 26.4.1) without accounts, four at once. Pumpkin's published binary runs without an owned copy of the game; building it downloads Mojang's `server.jar`.
+- A hand-written pickaxe bot managed 3 of 20 worlds, then 11 of 12 practice worlds after fixes. The scored run on fresh worlds did not finish, so MC1 is **undecided**. The code was not kept in the repository.
+- Azalea ignores the server's tick-rate message, so sprinting through time with bots is not available.
+
+The original proposal follows. Its facts were read from the source of [Horizon](https://github.com/horizon-rust/horizon) at `9eb978a0` and [Azalea](https://github.com/azalea-rs/azalea) at `2eb043f`, both from December 2026. No Horizon server was run: it needs game files from an owned copy of Minecraft, and the container used here cannot reach Mojang's hosts.
 
 ## Short answer
 

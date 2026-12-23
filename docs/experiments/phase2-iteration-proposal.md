@@ -94,4 +94,4 @@ Wave 2.0a and 2.0b are independent and can run together.
 3. Adopt the three warrant types as a change to the `smcts-core` contract?
 4. Accept `X8` as a test that charges study time, knowing it may well fail?
 5. Build the learned version of Meadow for `X10`, after Wave 2.0 and alongside Metamath? A first learned player [now works there and at larger sizes](phase2-meadow-world.md).
-6. Add the [Minecraft lane](phase2-minecraft-lane.md) as a showcase and transfer test, starting with its three steps that involve no learning?
+6. ~~Add the [Minecraft lane](phase2-minecraft-lane.md)?~~ Decided: shelved.
