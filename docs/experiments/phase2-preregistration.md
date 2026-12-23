@@ -54,3 +54,10 @@ Both Phase 1-B testbeds are saturated or near-saturated (`t9` masked Zendo `192/
 ## Epistemic Note on Phase 1-C
 
 At the time this draft was finalized, DeepCoder's Phase 1-C code and verifier PR (`PR #46`, `develop@ef68f0e`) had just merged with fixes for `EM-012` (`--target-anchor none`), `EM-013` (`CrafterStateKey`, softened hint boost, removing state-cell self-locks), live outcome-cell CEGAR (`core_loop.rs` + `refute_loop.rs`), rare-action policy weighting, and late-tech DAgger harvest. Its empirical evaluation runs are not yet recorded in `ledger.jsonl` and will be appended as a Phase 2 baseline addendum rather than editing historical rows. Note also that `PR #46` reserved `800..847` as its untouched sealed holdout, so Phase 2 partitions shift to harvest `>= 60000`, dev `900..947`, and sealed `1000..1047`.
+
+## Addendum: Candidate Testbed and Review
+
+Added after the draft above; no hypothesis, threshold, wave gate, or seed partition is changed.
+
+- The external review is recorded in [phase2-peer-review.md](phase2-peer-review.md).
+- A fourth candidate testbed, Metamath propositional logic, is specified with its own acceptance gates in [phase2-metamath-testbed.md](phase2-metamath-testbed.md). It joins the `X1`-`X7` testbeds only by a later explicit amendment.
