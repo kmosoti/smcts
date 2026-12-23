@@ -159,3 +159,44 @@ Two aims: a world that grows without losing what versions 1 and 2 showed, and a 
 | **N4 Rulebook helps** | Forbidding impossible moves and herbs believed too dangerous lowers deaths, interval below 0, without lowering food |
 
 Neural gates use three training seeds and must hold for each. Seeds: scale from `500000`, outsider from `300000` (the recorded populations), training from `600000`, neural evaluation from `700000`. None overlap the project's sealed ranges.
+
+## Results, version 3 (scale and the learned instinct)
+
+| Gate | Result | Verdict |
+|---|---|---|
+| S1 No regression | versions 1, 2, and Brier gates byte-identical after the rewrite | **pass** |
+| S2 Cost | 1.33 against 1.03 microseconds per agent-turn, ratio 1.3 | **pass** |
+| S3 Survive scale | at 33 x 33: watching `+3.5 [3.0, 4.0]`, taught `+3.6 [3.5, 3.7]`, aimed `+2.1 [1.9, 2.2]`, siblings `+3.4 [2.9, 3.8]`, babble `-0.3 [-0.5, -0.0]` | **pass** |
+| S4 More to say | speech is worth `+3.3` with nine regions, `+0.4` with one: difference `+2.9 [2.8, 3.0]` | **pass** |
+| O1 Outsider exam | all four inverted populations harm the outsider (`-2.5` to `-4.2`), none of the 11 honest ones does (`+1.0` to `+4.1`) | **pass** |
+| N1 Instinct works | 92% to 93% of the hand-made player's food, three seeds | **pass** |
+| N2 Transfers | 91% to 94% at 33 x 33, 92% to 95% at 65 x 65, no retraining | **pass** |
+| N3 Denoising | in fog `-0.6` to `-0.7` food; in clear view it loses about 44% | **fail** |
+| N4 Rulebook | food rises `+0.8` to `+1.2` for every seed; deaths fall for two seeds, but one interval is `[-0.08, 0.01]` | **fail** |
+
+N1, N2, and N4 are judged on the model trained without noise. The noise-trained one reaches only about half the hand-made player's food. O1 pools the recorded populations at seeds `300000` and `400000`, 24 in all.
+
+A 257 x 257 map with 3,262 bodies plays 60 turns in 0.4 seconds on one thread. The model has 175,380 weights and trains in about 25 seconds on this container's CPU.
+
+Choosing the single most likely move instead of sampling costs more than half the food: the model stands still doing something impossible on 55% of turns.
+
+## Follow-up (exploratory): why denoising failed, and what works
+
+Fixed heavy noise on every lesson meant the model never saw a clear view. The follow-up trains on each lesson twice, once clear and once through fog of random strength. The comparison model gets two clear copies, so both train for equally many steps. Three seeds, 200 worlds each.
+
+| Fog | Agrees with teacher, clear only | Clear and foggy | Food gain, no rulebook | Food gain, with rulebook |
+|---|---|---|---|---|
+| 0 | 65-66% | 67% | `-0.1` to `+0.4` | `-0.3` to `0.0` |
+| 0.25 | 44-45% | **61%** | `+0.7` to `+0.9` | `+0.6` to `+0.7` |
+| 0.5 | 29-30% | **44-45%** | `+0.3` to `+0.6` | `-0.1` to `+0.4` |
+
+At fog 0.25 every interval is above 0. At 0.5 with the rulebook, one seed of three is not. Without the rulebook the denoised model also dies more in fog, by 0.2 to 0.35 deaths per agent. With it, that disappears. So the two halves are complementary here: denoising makes the instinct act, and the rulebook keeps it from acting on what is already known to be deadly.
+
+The rulebook's own belief is not fogged, only the model's inputs are. A test where the symbolic side is also uncertain is still to be done.
+
+**For the main model:** `t9` was trained with `input_noise_std = 0`, and the existing option applies the same noise to every sample, which is the version that failed here. Mixing clear and varied noise needs no change to the network, only to how batches are built.
+
+## Not shown by version 3
+
+- The model imitates a hand-made player. It has not discovered anything by itself, and it was not used to plan.
+- One small network, on a small world. Nothing here says the `t9` checkpoint itself can play Meadow: it was trained on Crafter and Zendo and was not used.
