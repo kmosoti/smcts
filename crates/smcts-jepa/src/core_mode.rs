@@ -124,6 +124,32 @@ pub fn compute_step_sample_weight(
     jump_w.max(rare_w)
 }
 
+/// Inverse-frequency weight for rare crafting/submission teacher actions in policy CE loss.
+#[must_use]
+pub fn policy_rare_weight(
+    domain_id: u8,
+    teacher_action: usize,
+    delta_progress: f32,
+    boost: f32,
+) -> f32 {
+    if !boost.is_finite() || boost <= 0.0 {
+        return 1.0;
+    }
+    if domain_id == DOMAIN_ZENDO {
+        return if teacher_action >= crate::action_codec::ZENDO_EXP_COUNT {
+            1.0 + boost
+        } else {
+            1.0
+        };
+    }
+    match teacher_action {
+        9 | 12 | 13 | 14 | 15 | 16 => 1.0 + 2.5 * boost,
+        8 | 11 => 1.0 + boost,
+        5 if delta_progress > 0.0 => 1.0 + 0.5 * boost,
+        _ => 1.0,
+    }
+}
+
 /// FiLM + SwiGLU modulation adapter conditioned on `domain_id` (`0 = crafter`, `1 = zendo`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreModulationWeights {

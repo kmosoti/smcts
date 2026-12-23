@@ -21,24 +21,62 @@ use smcts_jepa::{
     CRAFTER_ACTION_COUNT, DOMAIN_CRAFTER, ExclusionBox, LatentVec, NEURAL_LATENT_DIM,
     RICH_OBS_INPUT_DIM, pack_obs_input,
 };
-use smcts_verifier::{CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask};
+use smcts_verifier::{CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask, Tile};
 use std::collections::BTreeMap;
 
-pub type CrafterStateKey = (u8, u8, u8, u8, u8, u8, u8, u8, u8);
+/// Exact legality-sufficient Crafter state key for sound action-level `R-` masking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CrafterStateKey {
+    pub x: u8,
+    pub y: u8,
+    pub facing: u8,
+    pub front_tile: u8,
+    pub adj_bits: u8,
+    pub wood: u8,
+    pub stone: u8,
+    pub coal: u8,
+    pub iron: u8,
+    pub tool_bits: u8,
+}
+
+fn snap_patch_tile(snap: &CrafterSnapshot, dx: i8, dy: i8) -> Tile {
+    let row = (2 + dy) as usize;
+    let col = (2 + dx) as usize;
+    snap.local_patch
+        .get(row * 5 + col)
+        .copied()
+        .unwrap_or(Tile::Boundary)
+}
 
 #[must_use]
 pub fn crafter_state_key(snap: &CrafterSnapshot) -> CrafterStateKey {
-    (
-        snap.player_x,
-        snap.player_y,
-        snap.facing as u8,
-        snap.inventory.wood.min(5),
-        snap.inventory.stone.min(5),
-        snap.inventory.wood_pickaxe.min(1),
-        snap.inventory.stone_pickaxe.min(1),
-        snap.tables_placed.min(1) as u8,
-        snap.furnaces_placed.min(1) as u8,
-    )
+    let (fx, fy) = snap.facing.delta();
+    let front_tile = snap_patch_tile(snap, fx, fy) as u8;
+    const OFF: [(i8, i8); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let adj_t = OFF
+        .iter()
+        .any(|&(dx, dy)| snap_patch_tile(snap, dx, dy) == Tile::Table);
+    let adj_f = OFF
+        .iter()
+        .any(|&(dx, dy)| snap_patch_tile(snap, dx, dy) == Tile::Furnace);
+    let adj_bits = u8::from(adj_t) | (u8::from(adj_f) << 1);
+    let inv = snap.inventory;
+    let tool_bits = u8::from(inv.wood_pickaxe > 0)
+        | (u8::from(inv.stone_pickaxe > 0) << 1)
+        | (u8::from(inv.iron_pickaxe > 0) << 2)
+        | (u8::from(inv.wood_sword > 0 || inv.stone_sword > 0 || inv.iron_sword > 0) << 3);
+    CrafterStateKey {
+        x: snap.player_x,
+        y: snap.player_y,
+        facing: snap.facing as u8,
+        front_tile,
+        adj_bits,
+        wood: inv.wood.min(5),
+        stone: inv.stone.min(5),
+        coal: inv.coal.min(2),
+        iron: inv.iron.min(2),
+        tool_bits,
+    }
 }
 
 #[must_use]
@@ -181,27 +219,30 @@ pub fn resolve_crafter_anchor(
     z_cell: LatentVec,
     mode: TargetAnchorMode,
     perf: &mut NeuralPerfCounters,
-) -> Result<LatentVec, String> {
+) -> Result<Option<LatentVec>, String> {
+    if mode == TargetAnchorMode::None {
+        return Ok(None);
+    }
     if mode == TargetAnchorMode::Current {
-        return Ok(z_cell);
+        return Ok(Some(z_cell));
     }
     let g_z = if backend.ckpt().arch.input_dim == RICH_OBS_INPUT_DIM {
         let rich = match mode {
             TargetAnchorMode::Subgoal => crafter_subgoal_rich_obs(snap, subgoal),
             TargetAnchorMode::Terminal => crafter_goal_rich_obs(snap),
-            TargetAnchorMode::Current => unreachable!(),
+            TargetAnchorMode::Current | TargetAnchorMode::None => unreachable!(),
         };
         backend.encode_slice(&rich, DOMAIN_CRAFTER, perf)?
     } else {
         let raw = match mode {
             TargetAnchorMode::Subgoal => crafter_subgoal_anchor(snap, subgoal),
             TargetAnchorMode::Terminal => crafter_goal_anchor(snap),
-            TargetAnchorMode::Current => unreachable!(),
+            TargetAnchorMode::Current | TargetAnchorMode::None => unreachable!(),
         };
         let g_obs = pack_obs_input(&raw, patch);
         backend.encode_domain(&g_obs, DOMAIN_CRAFTER, perf)?
     };
-    Ok(backend.ckpt().project_to_cell(&g_z))
+    Ok(Some(backend.ckpt().project_to_cell(&g_z)))
 }
 
 #[allow(clippy::too_many_arguments)]

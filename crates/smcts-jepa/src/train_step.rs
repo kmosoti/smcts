@@ -1,5 +1,5 @@
 use crate::action_codec::CRAFTER_ACTION_COUNT;
-use crate::checkpoint::NEURAL_LATENT_DIM;
+use crate::checkpoint::{JepaCheckpoint, NEURAL_LATENT_DIM};
 use crate::core_mode::DOMAIN_ZENDO;
 use crate::ext_weights::POLICY_ACTION_DIM;
 use crate::neural_burn::{NeuralJepaModel, domain_onehot_tensor};
@@ -7,7 +7,8 @@ use crate::neural_loss::{
     masked_policy_ce_loss, per_domain_manifold_loss_ext, weighted_bce_with_logits,
 };
 use crate::neural_train_types::{
-    NeuralTrainConfig, Phase1aTrainOpts, Phase1bTrainOpts, RichTrainSample,
+    NeuralTrainConfig, NeuralTrainReport, Phase1aTrainOpts, Phase1bTrainOpts, RichTrainSample,
+    TrainSample,
 };
 use crate::train_rollout::{RolloutWindowSampler, build_batch_rich, compute_rollout_loss_ext};
 use burn::prelude::*;
@@ -149,6 +150,7 @@ pub fn compute_step_loss(
         device,
         opts.input_noise_std,
         opts.progress_boost,
+        opts.policy_rare_boost,
         ext.neg_feas_weight,
         rng_state,
     );
@@ -256,17 +258,11 @@ pub fn compute_step_loss(
 }
 
 pub fn train_and_calibrate(
-    train: &[crate::neural_train_types::TrainSample],
-    val: &[crate::neural_train_types::TrainSample],
-    d_cal: &[crate::neural_train_types::TrainSample],
+    train: &[TrainSample],
+    val: &[TrainSample],
+    d_cal: &[TrainSample],
     cfg: &NeuralTrainConfig,
-) -> Result<
-    (
-        crate::checkpoint::JepaCheckpoint,
-        crate::neural_train_types::NeuralTrainReport,
-    ),
-    String,
-> {
+) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
     train_and_calibrate_phase1a(
         train,
         &[],
@@ -281,21 +277,15 @@ pub fn train_and_calibrate(
 
 #[allow(clippy::too_many_arguments)]
 pub fn train_and_calibrate_phase1a(
-    train: &[crate::neural_train_types::TrainSample],
+    train: &[TrainSample],
     train_meta: &[(u64, u16, u8)],
-    val: &[crate::neural_train_types::TrainSample],
+    val: &[TrainSample],
     val_domains: &[u8],
-    d_cal: &[crate::neural_train_types::TrainSample],
+    d_cal: &[TrainSample],
     cal_domains: &[u8],
     cfg: &NeuralTrainConfig,
     opts: &Phase1aTrainOpts,
-) -> Result<
-    (
-        crate::checkpoint::JepaCheckpoint,
-        crate::neural_train_types::NeuralTrainReport,
-    ),
-    String,
-> {
+) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
     let empty_seeds = vec![0u64; train.len()];
     train_and_calibrate_seeded(
         train,
@@ -312,22 +302,16 @@ pub fn train_and_calibrate_phase1a(
 
 #[allow(clippy::too_many_arguments)]
 pub fn train_and_calibrate_seeded(
-    train: &[crate::neural_train_types::TrainSample],
+    train: &[TrainSample],
     train_meta: &[(u64, u16, u8)],
     train_seeds: &[u64],
-    val: &[crate::neural_train_types::TrainSample],
+    val: &[TrainSample],
     val_domains: &[u8],
-    d_cal: &[crate::neural_train_types::TrainSample],
+    d_cal: &[TrainSample],
     cal_domains: &[u8],
     cfg: &NeuralTrainConfig,
     opts: &Phase1aTrainOpts,
-) -> Result<
-    (
-        crate::checkpoint::JepaCheckpoint,
-        crate::neural_train_types::NeuralTrainReport,
-    ),
-    String,
-> {
+) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
     let train_r: Vec<RichTrainSample> = train.iter().map(RichTrainSample::from).collect();
     let val_r: Vec<RichTrainSample> = val.iter().map(RichTrainSample::from).collect();
     let cal_r: Vec<RichTrainSample> = d_cal.iter().map(RichTrainSample::from).collect();

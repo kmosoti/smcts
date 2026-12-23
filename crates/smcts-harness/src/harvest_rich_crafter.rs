@@ -11,7 +11,7 @@ use smcts_jepa::{DOMAIN_CRAFTER, RICH_OBS_INPUT_DIM};
 use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask};
 
 #[allow(clippy::too_many_arguments)]
-fn probe_crafter_negatives(
+pub(crate) fn probe_crafter_negatives(
     env: &CrafterEnv,
     obs: &[f32; RICH_OBS_INPUT_DIM],
     prev_prog: f32,
@@ -93,6 +93,29 @@ fn probe_crafter_negatives(
     }
 }
 
+#[must_use]
+pub(crate) fn crafter_step_reward(
+    action: CrafterAction,
+    solved: bool,
+    alive: bool,
+    action_succeeded: bool,
+    feasible: bool,
+    delta_progress: f32,
+) -> f32 {
+    let is_idle = matches!(action, CrafterAction::Noop | CrafterAction::Sleep);
+    if solved {
+        1.0
+    } else if !alive {
+        -1.0
+    } else if !feasible {
+        -0.30
+    } else if is_idle {
+        -0.02
+    } else {
+        (delta_progress * 2.5 + if action_succeeded { 0.02 } else { -0.02 }).clamp(-1.0, 1.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_crafter_rich(
     env: &mut CrafterEnv,
@@ -144,24 +167,14 @@ fn record_crafter_rich(
         let delta_progress = progress - prev_prog;
         let feasible = outcome.primary_violation.is_none();
         let terminal = outcome.solved || !outcome.alive || step + 1 >= max_steps;
-        let is_idle = matches!(action, CrafterAction::Noop | CrafterAction::Sleep);
-        let reward = if outcome.solved {
-            1.0
-        } else if !outcome.alive {
-            -1.0
-        } else if !feasible {
-            -0.30
-        } else if is_idle {
-            -0.02
-        } else {
-            (delta_progress * 2.5
-                + if outcome.action_succeeded {
-                    0.02
-                } else {
-                    -0.02
-                })
-            .clamp(-1.0, 1.0)
-        };
+        let reward = crafter_step_reward(
+            action,
+            outcome.solved,
+            outcome.alive,
+            outcome.action_succeeded,
+            feasible,
+            delta_progress,
+        );
         let mut flags = 0u8;
         if feasible {
             flags |= FLAG_FEASIBLE;
@@ -229,29 +242,45 @@ pub fn harvest_crafter_rich_curriculum(
     let mut env = CrafterEnv::new(CrafterConfig::new(task, seed).with_max_steps(max_steps));
     let mut rng =
         ChaCha8Rng::seed_from_u64(seed ^ (stage as u64 + 17).wrapping_mul(0xBF58_476D_1CE4_E5B9));
-    let target_ok = |s: &smcts_verifier::CrafterSnapshot| match stage % 8 {
-        0 => s.inventory.wood >= 2,
-        1 => s.tables_placed >= 1,
-        2 => s.inventory.wood_pickaxe >= 1,
-        3 => s.inventory.stone >= 1,
-        4 => s.inventory.stone >= 4,
-        5 => s.inventory.coal >= 1,
-        6 => s.inventory.stone_pickaxe >= 1,
-        _ => s.furnaces_placed >= 1 || s.inventory.iron >= 1,
+    let st_mod = stage % 10;
+    let target_ok = |s: &smcts_verifier::CrafterSnapshot| {
+        if task == CrafterTask::SurvivalHazard {
+            return if st_mod < 5 {
+                s.tables_placed >= 1
+            } else {
+                s.inventory.wood_sword >= 1 || s.inventory.stone_sword >= 1
+            };
+        }
+        match st_mod {
+            0 => s.inventory.wood >= 2,
+            1 => s.tables_placed >= 1,
+            2 => s.inventory.wood_pickaxe >= 1,
+            3 => s.inventory.stone >= 1,
+            4 => s.inventory.stone >= 4,
+            5 => s.inventory.coal >= 1,
+            6 => s.inventory.stone_pickaxe >= 1,
+            7 => s.inventory.iron >= 1,
+            8 => s.inventory.iron >= 1 && s.inventory.stone >= 4 && s.furnaces_placed == 0,
+            _ => s.furnaces_placed >= 1 && s.inventory.iron >= 1 && s.inventory.coal >= 1,
+        }
     };
     let mut used = 0u16;
-    let cap = (max_steps * 2 / 3).max(24);
+    let cap = (max_steps * 3 / 4).max(32);
     while used < cap && env.snapshot().alive && !env.snapshot().solved {
         let snap = env.snapshot();
         if target_ok(&snap) {
             break;
         }
         let rot = (seed as usize).wrapping_add(usize::from(used)) & 3;
-        let sg = match stage % 8 {
-            0 => CrafterSubgoal::GatherWood(2),
-            1 if snap.inventory.wood < 2 => CrafterSubgoal::GatherWood(2),
-            1 => CrafterSubgoal::PlaceTable,
-            _ => next_subgoal(&snap),
+        let sg = if task == CrafterTask::SurvivalHazard {
+            next_subgoal(&snap)
+        } else {
+            match st_mod {
+                0 => CrafterSubgoal::GatherWood(2),
+                1 if snap.inventory.wood < 2 => CrafterSubgoal::GatherWood(2),
+                1 => CrafterSubgoal::PlaceTable,
+                _ => next_subgoal(&snap),
+            }
         };
         let Some(&act) = guided_segment_rotated(&env, sg, rot).first() else {
             break;
@@ -259,7 +288,11 @@ pub fn harvest_crafter_rich_curriculum(
         let _ = env.step(act);
         used += 1;
     }
-    let jitter = 1 + (rng.next_u64() % 3) as u16;
+    let jitter = if st_mod >= 8 {
+        1u16
+    } else {
+        1 + (rng.next_u64() % 3) as u16
+    };
     for _ in 0..jitter {
         if !env.snapshot().alive || env.snapshot().solved || used >= max_steps {
             break;
@@ -268,13 +301,18 @@ pub fn harvest_crafter_rich_curriculum(
         let _ = env.step(a);
         used += 1;
     }
+    let guided_pct = if st_mod >= 6 || task == CrafterTask::SurvivalHazard {
+        86
+    } else {
+        72
+    };
     record_crafter_rich(
         &mut env,
         episode_id,
         seed,
         used,
         max_steps,
-        68,
+        guided_pct,
         contrastive_neg,
         &mut rng,
         out,

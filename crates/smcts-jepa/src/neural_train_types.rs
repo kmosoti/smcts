@@ -92,6 +92,8 @@ pub struct Phase1aTrainOpts {
     #[serde(default)]
     pub progress_boost: f32,
     #[serde(default)]
+    pub policy_rare_boost: f32,
+    #[serde(default)]
     pub domain_filter: DomainFilter,
 }
 
@@ -104,6 +106,7 @@ impl Default for Phase1aTrainOpts {
             lambda_radial_tail: 0.05,
             core_mode: CoreMode::Isolated,
             progress_boost: 0.0,
+            policy_rare_boost: 0.0,
             domain_filter: DomainFilter::All,
         }
     }

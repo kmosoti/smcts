@@ -59,7 +59,7 @@ pub(crate) fn build_crafter_diag(
     }
 }
 
-pub(crate) type CrafterHintKey = (u8, u8, u8, u8, u8, u8, u8);
+pub(crate) type CrafterHintKey = (u8, CrafterStateKey);
 
 pub(crate) struct CrafterVerifyState<'a> {
     pub env: &'a mut CrafterEnv,
@@ -102,12 +102,12 @@ pub(crate) fn verify_and_apply_crafter(
     let check = s.env.verify_segment(candidate);
     let hard_fail = !check.ok && !is_benign_facing_turn(candidate, &check.violations);
     let first_viol = check.violations.first().map(|v| v.step_index);
-    let prefix_len = if hard_fail && !cell_blocked && exec_mode == ExecMode::Prefix {
+    let prefix_len = if hard_fail && exec_mode == ExecMode::Prefix {
         first_viol.unwrap_or(0)
     } else {
         0
     };
-    if (!hard_fail || prefix_len > 0) && !cell_blocked {
+    if !hard_fail || prefix_len > 0 {
         let exec_slice = if prefix_len > 0 {
             &candidate[..prefix_len]
         } else {
@@ -176,8 +176,10 @@ pub(crate) fn verify_and_apply_crafter(
             }
         }
         push_cell_witness(s.witnesses, q_cell.id, *z_cell, false);
-        let spurious = !is_concrete_violation(&check.violations) || cell_blocked;
         let cell_wits = s.witnesses.get(&q_cell.id).map_or(&[][..], Vec::as_slice);
+        let has_pos = cell_wits.iter().any(|(_, ok)| *ok);
+        let spurious = has_pos || !is_concrete_violation(&check.violations) || cell_blocked;
+        let splits_before = s.core.stats().cegar_splits;
         let (mid, cut) = handle_refutation_at_step(
             s.core,
             s.registry,
@@ -194,6 +196,20 @@ pub(crate) fn verify_and_apply_crafter(
             rung_budget,
             s.symbolic_ns,
         )?;
+        if s.core.stats().cegar_splits > splits_before
+            && let Some(old_wits) = s.witnesses.remove(&q_cell.id)
+        {
+            for (pt, ok) in old_wits {
+                if let Some(child) = s
+                    .registry
+                    .active_cells()
+                    .into_iter()
+                    .find(|c| c.contains(&pt))
+                {
+                    push_cell_witness(s.witnesses, child.id, pt, ok);
+                }
+            }
+        }
         *s.pending_mid_lit = mid;
         if cut.is_some() {
             *s.last_cut = cut;

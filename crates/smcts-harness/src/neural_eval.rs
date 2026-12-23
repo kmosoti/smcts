@@ -157,7 +157,8 @@ pub fn neural_cem_plan_ext(
             .unwrap_or(true)
             && !probs.is_empty()
         {
-            probs[0][h_idx] += 0.5;
+            let boost = if ext.policy_weight > 0.0 { 0.15 } else { 0.5 };
+            probs[0][h_idx] += boost;
             let sum: f32 = probs[0].iter().sum();
             for p in &mut probs[0] {
                 *p /= sum;

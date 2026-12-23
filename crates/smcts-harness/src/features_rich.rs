@@ -133,9 +133,12 @@ pub fn crafter_subgoal_rich_obs(
             aux[29] = 1.0;
         }
         CrafterSubgoal::CraftIronPickaxe => aux[24] = 1.0,
-        CrafterSubgoal::GatherWood(_)
-        | CrafterSubgoal::CraftWoodSword
-        | CrafterSubgoal::DefeatZombie => {}
+        CrafterSubgoal::GatherWood(_) => aux[14] = 1.0,
+        CrafterSubgoal::CraftWoodSword => {
+            aux[20] = 1.0;
+            aux[28] = 1.0;
+        }
+        CrafterSubgoal::DefeatZombie => aux[30] = 1.0,
     }
     let patch: Vec<u8> = snap.local_patch.iter().map(|t| *t as u8).collect();
     pack_obs_rich_crafter(&base, &aux, &patch, front)

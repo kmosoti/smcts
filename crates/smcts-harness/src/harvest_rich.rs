@@ -3,11 +3,12 @@ use crate::harvest::{
     HARVEST_SCHEMA_VERSION, HarvestManifest, HarvestOptions, HarvestSplitSummary,
 };
 use crate::harvest_bin::{BinShardWriter, RichTrajectoryRecord};
+use crate::harvest_dagger::{DAGGER_TASKS, harvest_crafter_dagger_episode};
 pub use crate::harvest_rich_crafter::{
     harvest_crafter_rich_curriculum, harvest_crafter_rich_episode,
 };
 pub use crate::harvest_rich_zendo::harvest_zendo_rich_episode;
-use smcts_jepa::{DOMAIN_CRAFTER, ZENDO_EXP_COUNT};
+use smcts_jepa::{DOMAIN_CRAFTER, JepaCheckpoint, ZENDO_EXP_COUNT};
 use smcts_verifier::{CrafterAction, CrafterTask};
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,9 +29,16 @@ fn harvest_seed_chunk(
     max_steps: u16,
     curriculum: bool,
     contrastive: bool,
+    dagger: Option<&JepaCheckpoint>,
 ) -> (usize, Vec<RichTrajectoryRecord>) {
     let tasks = TaskKind::all_tasks();
-    let stride = tasks.len() as u64 + if curriculum { 3 } else { 0 };
+    let stride = tasks.len() as u64
+        + if curriculum { 4 } else { 0 }
+        + if dagger.is_some() {
+            DAGGER_TASKS.len() as u64
+        } else {
+            0
+        };
     let mut recs = Vec::new();
     let mut eps = 0usize;
     for off in offset_range {
@@ -60,6 +68,7 @@ fn harvest_seed_chunk(
                 CrafterTask::StonePickaxe,
                 CrafterTask::IronPickaxe,
                 CrafterTask::IronPickaxe,
+                CrafterTask::SurvivalHazard,
             ];
             for (k, &ct) in curr.iter().enumerate() {
                 eps += 1;
@@ -68,7 +77,22 @@ fn harvest_seed_chunk(
                     seed,
                     ep_id,
                     max_steps,
-                    off.wrapping_mul(3) + k,
+                    off.wrapping_mul(4) + k,
+                    contrastive,
+                    &mut recs,
+                );
+                ep_id += 1;
+            }
+        }
+        if let Some(ckpt) = dagger {
+            for &ct in &DAGGER_TASKS {
+                eps += 1;
+                harvest_crafter_dagger_episode(
+                    ckpt,
+                    ct,
+                    seed,
+                    ep_id,
+                    max_steps,
                     contrastive,
                     &mut recs,
                 );
@@ -88,13 +112,20 @@ fn write_rich_split(
     max_steps: u16,
     curriculum: bool,
     contrastive: bool,
+    dagger: Option<&JepaCheckpoint>,
     workers: usize,
     ep_base: &mut u64,
 ) -> Result<HarvestSplitSummary, String> {
     let n_workers = workers.max(1).min(seed_count.max(1));
     let chunk_sz = seed_count.div_ceil(n_workers);
     let base_id = *ep_base;
-    let stride = TaskKind::all_tasks().len() as u64 + if curriculum { 3 } else { 0 };
+    let stride = TaskKind::all_tasks().len() as u64
+        + if curriculum { 4 } else { 0 }
+        + if dagger.is_some() {
+            DAGGER_TASKS.len() as u64
+        } else {
+            0
+        };
     *ep_base += (seed_count as u64) * stride;
     let chunks: Vec<(usize, Vec<RichTrajectoryRecord>)> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_workers);
@@ -112,6 +143,7 @@ fn write_rich_split(
                     max_steps,
                     curriculum,
                     contrastive,
+                    dagger,
                 )
             }));
         }
@@ -168,10 +200,28 @@ fn write_rich_split(
 }
 
 pub fn run_harvest_rich(opts: &RichHarvestOptions) -> Result<HarvestManifest, String> {
+    run_harvest_rich_with_dagger(opts, None)
+}
+
+pub fn run_harvest_rich_with_dagger(
+    opts: &RichHarvestOptions,
+    dagger_ckpt_path: Option<&Path>,
+) -> Result<HarvestManifest, String> {
     let b = &opts.base;
     if b.train_seeds == 0 || b.val_seeds == 0 || b.cal_seeds == 0 {
         return Err("train_seeds, val_seeds, and cal_seeds must all be >= 1".to_string());
     }
+    let dagger_ckpt = match dagger_ckpt_path {
+        Some(path) => {
+            let raw = fs::read_to_string(path)
+                .map_err(|e| format!("read dagger ckpt {}: {e}", path.display()))?;
+            let ckpt: JepaCheckpoint =
+                serde_json::from_str(&raw).map_err(|e| format!("parse dagger ckpt: {e}"))?;
+            ckpt.validate()?;
+            Some(ckpt)
+        }
+        None => None,
+    };
     fs::create_dir_all(&b.out_dir).map_err(|e| format!("create {}: {e}", b.out_dir.display()))?;
     let mut ep_base = 0u64;
     let train_start = b.base_seed;
@@ -185,6 +235,7 @@ pub fn run_harvest_rich(opts: &RichHarvestOptions) -> Result<HarvestManifest, St
         b.max_steps,
         opts.curriculum_prefixes,
         opts.contrastive_negatives,
+        dagger_ckpt.as_ref(),
         opts.workers,
         &mut ep_base,
     )?;
@@ -196,6 +247,7 @@ pub fn run_harvest_rich(opts: &RichHarvestOptions) -> Result<HarvestManifest, St
         b.max_steps,
         false,
         opts.contrastive_negatives,
+        None,
         opts.workers,
         &mut ep_base,
     )?;
@@ -207,6 +259,7 @@ pub fn run_harvest_rich(opts: &RichHarvestOptions) -> Result<HarvestManifest, St
         b.max_steps,
         false,
         opts.contrastive_negatives,
+        None,
         opts.workers,
         &mut ep_base,
     )?;

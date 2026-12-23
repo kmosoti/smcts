@@ -89,7 +89,7 @@ pub fn find_or_alloc_query_cell(
     z: &LatentVec,
     allow_unit_root: bool,
 ) -> (HyperCell, Lit) {
-    find_or_alloc_query_cell_with_radius(core, registry, z, allow_unit_root, 0.04)
+    find_or_alloc_query_cell_inner(core, registry, z, allow_unit_root, 0.04, false)
 }
 
 pub fn find_or_alloc_query_cell_with_radius(
@@ -99,10 +99,26 @@ pub fn find_or_alloc_query_cell_with_radius(
     allow_unit_root: bool,
     neural_radius: f32,
 ) -> (HyperCell, Lit) {
+    find_or_alloc_query_cell_inner(core, registry, z, allow_unit_root, neural_radius, true)
+}
+
+fn find_or_alloc_query_cell_inner(
+    core: &mut SmctsCore,
+    registry: &mut CellRegistry,
+    z: &LatentVec,
+    allow_unit_root: bool,
+    neural_radius: f32,
+    reuse_committed: bool,
+) -> (HyperCell, Lit) {
     for cell in registry.active_cells() {
         if cell.contains(z)
             && let Some(v) = core.arena().get(AtomKind::Cell(cell.id))
-            && core.provenance().eval_lit(Lit::pos(v)).is_none()
+            && let ev = core.provenance().eval_lit(Lit::pos(v))
+            && (if reuse_committed {
+                ev != Some(false)
+            } else {
+                ev.is_none()
+            })
         {
             return (*cell, Lit::pos(v));
         }

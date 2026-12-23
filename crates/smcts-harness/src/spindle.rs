@@ -13,6 +13,7 @@ use std::time::Duration;
 const MAX_ADMISSION_RETRIES: usize = 4;
 const RETRY_BACKOFF_MS: [u64; MAX_ADMISSION_RETRIES] = [10, 20, 40, 80];
 const RECORD_REPLY_TIMEOUT_MS: u64 = 500;
+const MAX_CONSECUTIVE_TRANSIENT: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordOutcome {
@@ -39,6 +40,7 @@ pub struct SpindleSink {
     stdout_rx: Option<mpsc::Receiver<Result<String, String>>>,
     stdout_thread: Option<JoinHandle<()>>,
     stats: SpindleStats,
+    consecutive_transient: u32,
     warned: bool,
     flushed_clean: bool,
 }
@@ -54,6 +56,7 @@ impl SpindleSink {
             stdout_rx: None,
             stdout_thread: None,
             stats: SpindleStats::default(),
+            consecutive_transient: 0,
             warned: false,
             flushed_clean: true,
         }
@@ -80,10 +83,12 @@ impl SpindleSink {
             .map(str::to_string)
             .or(env_adapter)
             .unwrap_or_else(|| "fabric-adapter".to_string());
+        let mut s = Self::inactive();
         if using_default && !sock.exists() {
-            let msg = format!("socket {} absent; continuing without sink", sock.display());
-            eprintln!("smcts spindle: {msg}");
-            let mut s = Self::inactive();
+            eprintln!(
+                "smcts spindle: socket {} absent; continuing without sink",
+                sock.display()
+            );
             s.warned = true;
             return s;
         }
@@ -93,7 +98,6 @@ impl SpindleSink {
                 eprintln!(
                     "smcts spindle: failed to spawn `{adapter}` ({e}); continuing without sink"
                 );
-                let mut s = Self::inactive();
                 s.warned = true;
                 return s;
             }
@@ -104,15 +108,11 @@ impl SpindleSink {
             let jh = thread::spawn(move || read_stdout_loop(out, tx));
             (Some(rx), Some(jh))
         });
-        Self {
-            child: Some(child),
-            stdin,
-            stdout_rx,
-            stdout_thread,
-            stats: SpindleStats::default(),
-            warned: false,
-            flushed_clean: true,
-        }
+        s.child = Some(child);
+        s.stdin = stdin;
+        s.stdout_rx = stdout_rx;
+        s.stdout_thread = stdout_thread;
+        s
     }
 
     #[must_use]
@@ -179,35 +179,43 @@ impl SpindleSink {
             return RecordOutcome::Rejected;
         };
         if line.len() > MAX_FRAME {
-            let m = format!("frame {}B > {MAX_FRAME}B", line.len());
-            self.fail(false, false, m);
+            self.fail(
+                false,
+                false,
+                format!("frame {}B > {MAX_FRAME}B", line.len()),
+            );
             return RecordOutcome::Rejected;
         }
         self.flushed_clean = false;
-        for backoff in RETRY_BACKOFF_MS
-            .iter()
-            .copied()
-            .map(Some)
-            .chain(std::iter::once(None))
-        {
+        let backoffs = RETRY_BACKOFF_MS.into_iter().map(Some).chain([None]);
+        for backoff in backoffs {
             let Some(reply_line) = self.write_and_recv(&line, RECORD_REPLY_TIMEOUT_MS) else {
                 return RecordOutcome::Inactive;
             };
             match parse_record_reply(&reply_line) {
                 RecordReply::Accepted => {
                     self.stats.accepted += 1;
+                    self.consecutive_transient = 0;
                     return RecordOutcome::Accepted;
                 }
                 RecordReply::Retryable(_) if backoff.is_some() => {
                     self.stats.retried += 1;
-                    if let Some(ms) = backoff {
-                        thread::sleep(Duration::from_millis(ms));
-                    }
+                    thread::sleep(Duration::from_millis(backoff.unwrap_or(0)));
                 }
                 RecordReply::Retryable(k) => {
-                    let m = format!("admission `{k}` after {MAX_ADMISSION_RETRIES} retries");
-                    self.fail(false, false, m);
-                    return RecordOutcome::Transient;
+                    self.consecutive_transient = self.consecutive_transient.saturating_add(1);
+                    let trip = self.consecutive_transient >= MAX_CONSECUTIVE_TRANSIENT;
+                    let msg = if trip {
+                        format!("admission `{k}` x{MAX_CONSECUTIVE_TRANSIENT}; circuit breaker")
+                    } else {
+                        format!("admission `{k}` after {MAX_ADMISSION_RETRIES} retries")
+                    };
+                    self.fail(trip, trip, msg);
+                    return if trip {
+                        RecordOutcome::Inactive
+                    } else {
+                        RecordOutcome::Transient
+                    };
                 }
                 RecordReply::Rejected(m) => {
                     self.fail(false, false, m);
