@@ -39,6 +39,8 @@ This ledger is the append-only scientific record for `smcts`, pairing the GitHub
 | `EXP-2026-12-22-009` | `M1A` | Weight Autopsy + 11×`24`-Seed Matrix (`33,408` eps) | `7377c439` | `g15-01` `RTX 3050 Ti` (`1350 MHz`) | `6,375s` | `$0` / `0 CU` | `passed` | [HF `phase1a-evals`](https://huggingface.co/datasets/kmosoti/smcts-datasets/tree/91a0fd05f4fe8e5e65a9c8ad561eb325a01b6663/phase1a-evals) (`91a0fd05`) · `autopsy_p1a.json` (`75f8aadd...`) · `9,602,631` batch calls · `100–104 MiB` VRAM · `32/32` HF blobs verified |
 | `EXP-2026-12-22-010` | `M1A` | 3×`48`-Seed Confirmations (`07a/b/c`, `18,048` eps) | `7377c439` | `g15-01` `RTX 3050 Ti` (`1350 MHz`) | `3,323s` | `$0` / `0 CU` | `passed` | [HF `phase1a-evals`](https://huggingface.co/datasets/kmosoti/smcts-datasets/tree/91a0fd05f4fe8e5e65a9c8ad561eb325a01b6663/phase1a-evals) (`91a0fd05`) · `4,985,520` batch calls · `M2` `A3 OOD` `4,847×` drop vs `M1` |
 
+> **Rebase provenance note (`PR #38`):** Pre-rebase PR commit `7377c439134e` (recorded in immutable `ledger.jsonl` rows `EXP-2026-12-22-006` through `EXP-2026-12-22-010`) landed on `develop` via rebase-merge as `76a716b51156801df9fa78e256c5059b7afe008d`, and withdrawal spec commit `e2647a1c` landed as `3e643f00c5d10c8f0ea57581897d56529b209939`. `xtask ledger-check` resolves this mapping and requires `BASE_REF` ancestry for newly appended rows so future rebase-merges cannot rewrite cited SHAs.
+
 ## Preregistered Hypothesis Ledger
 
 > **Phase 1-A status:** All Phase 1 neural hypothesis verdicts from `EXP-2026-12-22-005` remain **withdrawn** (`EXP-2026-12-22-006`). Unconfounded Phase 1-A outcomes (`EXP-2026-12-22-007`–`010`) are summarized below and analyzed in [`phase1a-multidimensional-synthesis.md`](phase1a-multidimensional-synthesis.md).
