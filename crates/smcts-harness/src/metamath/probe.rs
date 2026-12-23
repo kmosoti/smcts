@@ -88,8 +88,19 @@ impl World {
     /// # Errors
     /// Fails when the database does not parse or lacks a propositional fragment.
     pub fn new(source: &str) -> Result<Self, String> {
+        Self::with_lemma_cap(source, None)
+    }
+
+    /// `lemma_cap` is the difficulty dial: see `Library::limit_theorems`.
+    ///
+    /// # Errors
+    /// As for [`World::new`].
+    pub fn with_lemma_cap(source: &str, lemma_cap: Option<usize>) -> Result<Self, String> {
         let db = Database::parse(source).map_err(|e| format!("{}: {}", e.at, e.reason))?;
-        let lib = Library::from_db(&db).ok_or("no propositional fragment")?;
+        let mut lib = Library::from_db(&db).ok_or("no propositional fragment")?;
+        if let Some(cap) = lemma_cap {
+            lib.limit_theorems(&db, cap);
+        }
         let index: BTreeMap<usize, usize> = lib
             .lemmas
             .iter()
