@@ -60,7 +60,7 @@ impl ZendoMove {
 #[must_use]
 pub fn build_zendo_mask(
     mode: ZendoMaskMode,
-    refuted_rules: &BTreeSet<usize>,
+    tried_moves: &BTreeSet<usize>,
     all_rules: &[ZendoRule],
     consistent: &[ZendoRule],
 ) -> Option<[bool; ZENDO_MOVE_COUNT]> {
@@ -68,23 +68,44 @@ pub fn build_zendo_mask(
         ZendoMaskMode::None => None,
         ZendoMaskMode::RefutedOnly => {
             let mut m = [true; ZENDO_MOVE_COUNT];
-            for &r in refuted_rules {
-                if r < ZENDO_RULE_COUNT {
-                    m[ZENDO_EXP_COUNT + r] = false;
+            for &mv in tried_moves {
+                if mv < ZENDO_MOVE_COUNT {
+                    m[mv] = false;
                 }
             }
             Some(m)
         }
         ZendoMaskMode::ClueConsistent => {
             let mut m = [false; ZENDO_MOVE_COUNT];
-            m[..ZENDO_EXP_COUNT].fill(true);
+            for (slot, entry) in m.iter_mut().enumerate().take(ZENDO_EXP_COUNT) {
+                *entry = !tried_moves.contains(&slot);
+            }
             for (r, rule) in all_rules.iter().enumerate() {
-                if consistent.contains(rule) {
-                    m[ZENDO_EXP_COUNT + r] = true;
+                let mv = ZENDO_EXP_COUNT + r;
+                if mv < ZENDO_MOVE_COUNT {
+                    m[mv] = consistent.contains(rule) && !tried_moves.contains(&mv);
                 }
             }
             Some(m)
         }
+    }
+}
+
+/// Records an executed Zendo move so deterministic koan probes (`0..25`) and refuted rule
+/// submissions (`25..91`) are never repeated under masked evaluation modes.
+pub fn record_tried_zendo_move(
+    tried_moves: &mut BTreeSet<usize>,
+    cem_actions: &[usize],
+    cell_blocked: bool,
+    allow_oracle: bool,
+    solved: bool,
+) {
+    if !cell_blocked
+        && !allow_oracle
+        && !solved
+        && let Some(&raw_mv) = cem_actions.first()
+    {
+        tried_moves.insert(raw_mv % ZENDO_MOVE_COUNT);
     }
 }
 

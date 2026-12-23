@@ -94,7 +94,7 @@ pub fn resolve_arm(
             },
         )),
         "S2_EXCL" => Ok((
-            AblationConfig::B0,
+            AblationConfig::A3,
             NeuralRunOptions {
                 use_anchor: Some(false),
                 use_exclusions: Some(true),
@@ -110,6 +110,36 @@ pub fn resolve_arm(
                 use_exclusions: Some(false),
                 use_hints: Some(true),
                 label_override: Some("S3_HINTS"),
+                ..base_opts
+            },
+        )),
+        "S12_ANCHOR_EXCL" => Ok((
+            AblationConfig::A3,
+            NeuralRunOptions {
+                use_anchor: Some(true),
+                use_exclusions: Some(true),
+                use_hints: Some(false),
+                label_override: Some("S12_ANCHOR_EXCL"),
+                ..base_opts
+            },
+        )),
+        "S13_ANCHOR_HINTS" => Ok((
+            AblationConfig::B0,
+            NeuralRunOptions {
+                use_anchor: Some(true),
+                use_exclusions: Some(false),
+                use_hints: Some(true),
+                label_override: Some("S13_ANCHOR_HINTS"),
+                ..base_opts
+            },
+        )),
+        "S23_EXCL_HINTS" => Ok((
+            AblationConfig::A3,
+            NeuralRunOptions {
+                use_anchor: Some(false),
+                use_exclusions: Some(true),
+                use_hints: Some(true),
+                label_override: Some("S23_EXCL_HINTS"),
                 ..base_opts
             },
         )),
