@@ -2,7 +2,7 @@
 
 use crate::game::Game;
 use crate::mind::{Law, Mind, Traits, all_laws};
-use crate::{OPEN, TURNS, VETERAN_KINDS, experienced, mean, shuffled_kinds};
+use crate::{Dial, TURNS, VETERAN_KINDS, experienced, mean, shuffled_kinds};
 use rand::Rng;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
@@ -34,25 +34,25 @@ struct Table {
     gain: f64,
 }
 
-fn play(pop: &[Traits], seats: [usize; 4], laws: &[Law], rng: &mut ChaCha8Rng) -> Table {
+fn play(pop: &[Traits], seats: [usize; 4], laws: &[Law], dial: Dial, rng: &mut ChaCha8Rng) -> Table {
     let law = laws[rng.random_range(0..laws.len())];
     let minds: Vec<Mind> = seats
         .iter()
         .enumerate()
         .map(|(i, &g)| {
             let past = shuffled_kinds(rng);
-            if i < 2 { Mind::new(pop[g]) } else { experienced(pop[g], laws, law, &past[..VETERAN_KINDS]) }
+            if i < 2 { Mind::new(pop[g], laws) } else { experienced(pop[g], laws, law, &past[..VETERAN_KINDS]) }
         })
         .collect();
     let before = minds[0].exam(law) + minds[1].exam(law);
-    let mut g = Game::new(laws, law, minds, OPEN, rng);
+    let mut g = Game::new(laws, law, minds, dial.channels(true, true), rng);
     g.play(TURNS, rng);
     let after = g.bodies[0].mind.exam(law) + g.bodies[1].mind.exam(law);
     let food = [0, 1, 2, 3].map(|i| f64::from(g.bodies[i].food));
     Table { seats, food, gain: (after - before) / 2.0 }
 }
 
-fn generation(pop: &[Traits], pay: Pay, laws: &[Law], rng: &mut ChaCha8Rng) -> (Vec<Traits>, f64) {
+fn generation(pop: &[Traits], pay: Pay, laws: &[Law], dial: Dial, rng: &mut ChaCha8Rng) -> (Vec<Traits>, f64) {
     let mut tables = Vec::new();
     let mut order: Vec<usize> = (0..pop.len()).collect();
     for _ in 0..TABLES {
@@ -63,7 +63,7 @@ fn generation(pop: &[Traits], pay: Pay, laws: &[Law], rng: &mut ChaCha8Rng) -> (
         // Newcomers and veterans are drawn separately, so everyone sits on both sides.
         let (new, old) = (round(), round());
         for i in (0..pop.len()).step_by(2) {
-            tables.push(play(pop, [new[i], new[i + 1], old[i], old[i + 1]], laws, rng));
+            tables.push(play(pop, [new[i], new[i + 1], old[i], old[i + 1]], laws, dial, rng));
         }
     }
     let mut earned = vec![0.0; pop.len()];
@@ -93,12 +93,12 @@ fn generation(pop: &[Traits], pay: Pay, laws: &[Law], rng: &mut ChaCha8Rng) -> (
 }
 
 /// Average traits and newcomer exam gain over the last ten generations of one run.
-fn run(pay: Pay, seed: u64, laws: &[Law]) -> [f64; 8] {
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial) -> [f64; 9] {
+    let mut rng = ChaCha8Rng::seed_from_u64(dial.seed + seed);
     let mut pop: Vec<Traits> = (0..POPULATION).map(|_| Traits::random(&mut rng)).collect();
-    let mut sums = [0.0; 8];
+    let mut sums = [0.0; 9];
     for g in 0..GENERATIONS {
-        let (next, gain) = generation(&pop, pay, laws, &mut rng);
+        let (next, gain) = generation(&pop, pay, laws, dial, &mut rng);
         if g + 10 >= GENERATIONS {
             let avg = |f: &dyn Fn(&Traits) -> f64| mean(&pop.iter().map(f).collect::<Vec<_>>());
             // True labels minus false ones, per herb the agent is sure about: -1 lies, +1 teaches.
@@ -112,6 +112,7 @@ fn run(pay: Pay, seed: u64, laws: &[Law]) -> [f64; 8] {
                 avg(&|t| t.risk),
                 avg(&|t| t.shove),
                 100.0 * gain,
+                avg(&|t| t.aim),
             ];
             sums.iter_mut().zip(row).for_each(|(s, r)| *s += r / 10.0);
         }
@@ -120,21 +121,21 @@ fn run(pay: Pay, seed: u64, laws: &[Law]) -> [f64; 8] {
     sums
 }
 
-pub fn report() {
-    let laws = all_laws();
+pub fn report(dial: Dial) {
+    let laws = all_laws(dial.rules);
     let mut teaching: Vec<Vec<f64>> = Vec::new();
     for pay in [Pay::Food, Pay::OwnStudents, Pay::Strangers] {
         let seeds: Vec<u64> = (0..RUNS).collect();
-        let rows: Vec<[f64; 8]> = std::thread::scope(|s| {
+        let rows: Vec<[f64; 9]> = std::thread::scope(|s| {
             let jobs: Vec<_> = seeds
                 .chunks((RUNS as usize).div_ceil(THREADS))
-                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws)).collect::<Vec<_>>()))
+                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws, dial)).collect::<Vec<_>>()))
                 .collect();
             jobs.into_iter().flat_map(|j| j.join().expect("worker finishes")).collect()
         });
         let col = |i: usize| mean(&rows.iter().map(|r| r[i]).collect::<Vec<_>>());
         println!(
-            "{{\"exp\":\"selection\",\"pay\":\"{pay:?}\",\"runs\":{RUNS},\"teaching\":{:.2},\"mark\":{:.2},\"honesty\":{:.2},\"trust\":{:.2},\"watch\":{:.2},\"risk\":{:.2},\"shove\":{:.2},\"newcomer_gain\":{:.1}}}",
+            "{{\"exp\":\"selection\",\"pay\":\"{pay:?}\",\"runs\":{RUNS},\"teaching\":{:.2},\"mark\":{:.2},\"honesty\":{:.2},\"trust\":{:.2},\"watch\":{:.2},\"risk\":{:.2},\"shove\":{:.2},\"newcomer_gain\":{:.1},\"aim\":{:.2}}}",
             col(0),
             col(1),
             col(2),
@@ -142,7 +143,8 @@ pub fn report() {
             col(4),
             col(5),
             col(6),
-            col(7)
+            col(7),
+            col(8)
         );
         teaching.push(rows.iter().map(|r| r[0]).collect());
     }
