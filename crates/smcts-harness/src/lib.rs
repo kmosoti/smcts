@@ -18,6 +18,7 @@ pub mod harvest_rich;
 pub mod harvest_rich_crafter;
 pub mod harvest_rich_zendo;
 pub mod live_emitter;
+pub mod metamath;
 pub mod neural_backend;
 pub mod neural_cli;
 pub mod neural_cli_args;
