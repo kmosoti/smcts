@@ -60,3 +60,60 @@ impl TargetAnchorMode {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecMode {
+    #[default]
+    OpenLoop,
+    Prefix,
+    Receding,
+}
+
+impl ExecMode {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "open-loop" | "openloop" => Some(Self::OpenLoop),
+            "prefix" => Some(Self::Prefix),
+            "receding" | "mpc" => Some(Self::Receding),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenLoop => "open-loop",
+            Self::Prefix => "prefix",
+            Self::Receding => "receding",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZendoPlannerMode {
+    #[default]
+    Cem,
+    Exact,
+}
+
+impl ZendoPlannerMode {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cem" => Some(Self::Cem),
+            "exact" | "enum" => Some(Self::Exact),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cem => "cem",
+            Self::Exact => "exact",
+        }
+    }
+}

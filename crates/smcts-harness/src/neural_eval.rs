@@ -4,9 +4,11 @@ pub use crate::neural_backend::{
     NeuralBackend, NeuralPerfCounters, NeuralRunOptions, compute_ensemble_disagreement,
 };
 use crate::neural_crafter::run_neural_crafter;
+use crate::neural_eval_rollout::rollout_sequences;
 pub use crate::neural_eval_score::{
-    CemScoreTerms, build_neural_latent_model, latent_progress_potential, point_in_exclusions,
-    push_cell_witness, sample_cem_sequences, score_cem_candidate, update_cem_probs,
+    CemScoreTerms, blend_policy_prior_probs, build_neural_latent_model, latent_progress_potential,
+    point_in_exclusions, push_cell_witness, sample_cem_sequences, score_cem_candidate,
+    score_cem_candidate_ext, update_cem_probs,
 };
 use crate::neural_zendo::run_neural_zendo;
 use crate::telemetry::PilotRecord;
@@ -39,6 +41,14 @@ pub struct NeuralCemPlanInput<'a> {
     pub seed: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NeuralCemExtOpts {
+    pub exact_enum: bool,
+    pub value_weight: f32,
+    pub policy_weight: f32,
+    pub feas_log_weight: f32,
+}
+
 pub struct NeuralCemResult {
     pub actions: Vec<usize>,
     pub evals: usize,
@@ -54,8 +64,7 @@ fn init_probs(n_act: usize, horizon: usize, allowed: Option<&[bool]>) -> Vec<Vec
     let mut row = vec![0.0f32; n_act];
     let mut open = 0usize;
     for (a, slot) in row.iter_mut().enumerate() {
-        let ok = allowed.and_then(|m| m.get(a).copied()).unwrap_or(true);
-        if ok {
+        if allowed.and_then(|m| m.get(a).copied()).unwrap_or(true) {
             *slot = 1.0;
             open += 1;
         }
@@ -86,10 +95,17 @@ pub fn neural_cem_plan(
     inp: &NeuralCemPlanInput<'_>,
     perf: &mut NeuralPerfCounters,
 ) -> Result<NeuralCemResult, String> {
+    neural_cem_plan_ext(inp, &NeuralCemExtOpts::default(), perf)
+}
+
+pub fn neural_cem_plan_ext(
+    inp: &NeuralCemPlanInput<'_>,
+    ext: &NeuralCemExtOpts,
+    perf: &mut NeuralPerfCounters,
+) -> Result<NeuralCemResult, String> {
     let ckpt = inp.backend.ckpt();
     let n_act = domain_action_count(inp.domain_id);
     let samples = ((inp.budget as usize) / 2).clamp(16, 64);
-    let iters = 2usize;
     let mut rng = ChaCha8Rng::seed_from_u64(inp.seed);
 
     if matches!(
@@ -117,13 +133,30 @@ pub fn neural_cem_plan(
     }
 
     let mut probs = init_probs(n_act, inp.horizon, inp.allowed_actions);
+    let pol_logits = if ext.policy_weight > 0.0 {
+        inp.backend
+            .predict_policy_domain(inp.z_curr, inp.domain_id, perf)?
+    } else {
+        None
+    };
+    if let Some(ref logits) = pol_logits
+        && !probs.is_empty()
+    {
+        blend_policy_prior_probs(
+            &mut probs[0],
+            logits,
+            ext.policy_weight,
+            inp.allowed_actions,
+        );
+    }
     if let Some(hint) = inp.hint_action {
         let h_idx = hint % n_act;
-        let ok = inp
+        if inp
             .allowed_actions
             .and_then(|m| m.get(h_idx).copied())
-            .unwrap_or(true);
-        if ok && !probs.is_empty() {
+            .unwrap_or(true)
+            && !probs.is_empty()
+        {
             probs[0][h_idx] += 0.5;
             let sum: f32 = probs[0].iter().sum();
             for p in &mut probs[0] {
@@ -132,15 +165,15 @@ pub fn neural_cem_plan(
         }
     }
 
+    let exact_1step = ext.exact_enum && inp.horizon == 1;
+    let iters = if exact_1step { 1usize } else { 2usize };
     let mut best_actions = vec![0usize; inp.horizon];
     let mut best_score = f32::INFINITY;
     let mut best_cell = ckpt.project_to_cell(inp.z_curr);
     let mut best_feas = 0.0f32;
     let mut best_dis = 0.0f32;
     let mut samples_2d = Vec::new();
-    let mut evals = 0usize;
-    let mut ood_hits = 0usize;
-    let mut max_disagreement = 0.0f32;
+    let (mut evals, mut ood_hits, mut max_disagreement) = (0usize, 0usize, 0.0f32);
 
     let mut energy_cfg = inp.cfg.energy_config(inp.conformal_r);
     energy_cfg.bandwidth = 0.12;
@@ -164,122 +197,98 @@ pub fn neural_cem_plan(
     let den_w = inp.denoiser_weight.max(0.0);
 
     for _ in 0..iters {
-        let seqs = sample_cem_sequences(&probs, samples, &mut rng);
-
-        let mut z_batch = vec![*inp.z_curr; samples];
-        let mut rew_sums = vec![0.0f32; samples];
-        let mut step_rew_sums = vec![0.0f32; samples];
-        let mut phi_last = vec![phi_0; samples];
-        let mut den_sums = vec![0.0f32; samples];
-        let mut dis_sums = vec![0.0f32; samples];
-        let mut min_feas = vec![1.0f32; samples];
-        let mut ood_flags = vec![false; samples];
-        let mut steps_taken = 0usize;
-
-        for t in 0..inp.horizon {
-            let step_acts: Vec<usize> = seqs.iter().map(|s| s[t]).collect();
-            let preds =
-                inp.backend
-                    .predict_batch_domain(&z_batch, &step_acts, inp.domain_id, perf)?;
-            evals += preds.len();
-            steps_taken += 1;
-
-            if !inp.ensemble.is_empty() {
-                let mut all_p = Vec::with_capacity(1 + inp.ensemble.len());
-                all_p.push(preds.clone());
-                for peer in inp.ensemble {
-                    let pp =
-                        peer.predict_batch_domain(&z_batch, &step_acts, inp.domain_id, perf)?;
-                    evals += pp.len();
-                    all_p.push(pp);
-                }
-                let dis = compute_ensemble_disagreement(&all_p);
-                for (i, &dv) in dis.iter().enumerate() {
-                    dis_sums[i] += dv;
-                    if dv > max_disagreement {
-                        max_disagreement = dv;
-                    }
-                }
+        let seqs: Vec<Vec<usize>> = if exact_1step {
+            let mut all: Vec<Vec<usize>> = (0..n_act)
+                .filter(|&a| {
+                    inp.allowed_actions
+                        .and_then(|m| m.get(a).copied())
+                        .unwrap_or(true)
+                })
+                .map(|a| vec![a])
+                .collect();
+            if all.is_empty() {
+                all = (0..n_act).map(|a| vec![a]).collect();
             }
-
-            for (i, pred) in preds.into_iter().enumerate() {
-                z_batch[i] = pred.z_next;
-                rew_sums[i] += pred.reward + 0.2 * pred.progress_readout;
-                step_rew_sums[i] += pred.reward;
-                phi_last[i] = pred.progress_readout;
-                den_sums[i] += pred.denoiser_penalty;
-                min_feas[i] = min_feas[i].min(pred.feasibility_prob);
-                let z_norm = z_batch[i].iter().map(|&v| v * v).sum::<f32>().sqrt();
-                if z_norm > norm_cap {
-                    ood_flags[i] = true;
-                }
-            }
-        }
-
-        let mean_den = den_sums.iter().copied().sum::<f32>() / (samples.max(1) as f32);
+            all
+        } else {
+            sample_cem_sequences(&probs, samples, &mut rng)
+        };
+        let n_seq = seqs.len();
+        let ro = rollout_sequences(inp, &seqs, phi_0, norm_cap, perf)?;
+        evals += ro.evals;
+        max_disagreement = max_disagreement.max(ro.max_disagreement);
+        let mean_den = ro.den_sums.iter().copied().sum::<f32>() / (n_seq.max(1) as f32);
         let den_active = mean_den.is_finite() && mean_den > 1e-6;
-        let mut scored: Vec<(f32, usize, LatentVec, bool)> = Vec::with_capacity(samples);
-        for i in 0..samples {
-            if ood_flags[i] {
+        let mut scored: Vec<(f32, usize, LatentVec, bool)> = Vec::with_capacity(n_seq);
+        for i in 0..n_seq {
+            if ro.ood_flags[i] {
                 ood_hits += 1;
             }
-            let z_cell = ckpt.project_to_cell(&z_batch[i]);
+            let z_cell = ckpt.project_to_cell(&ro.z_end[i]);
             let den_term = if den_active {
-                den_sums[i] / mean_den
+                ro.den_sums[i] / mean_den
             } else {
                 0.0
             };
             let dis_pen = if inp.ensemble.is_empty() {
                 0.0
             } else {
-                0.5 * dis_sums[i]
+                0.5 * ro.dis_sums[i]
             };
-            let score = score_cem_candidate(&CemScoreTerms {
-                z_cell: &z_cell,
-                eff_mu: &eff_mu,
-                goal_anchor: inp.goal_anchor,
-                exclusions: inp.exclusions,
-                energy_cfg: &energy_cfg,
-                control_mode: inp.control_mode,
-                potential_shaping: inp.potential_shaping,
-                rew_sum: rew_sums[i],
-                step_rew_sum: step_rew_sums[i],
-                phi_0,
-                phi_end: phi_last[i],
-                steps_taken,
-                den_w,
-                den_term,
-                min_feas: min_feas[i],
-                dis_pen,
-            });
+            let mut score = score_cem_candidate_ext(
+                &CemScoreTerms {
+                    z_cell: &z_cell,
+                    eff_mu: &eff_mu,
+                    goal_anchor: inp.goal_anchor,
+                    exclusions: inp.exclusions,
+                    energy_cfg: &energy_cfg,
+                    control_mode: inp.control_mode,
+                    potential_shaping: inp.potential_shaping,
+                    rew_sum: ro.rew_sums[i],
+                    step_rew_sum: ro.step_rew_sums[i],
+                    phi_0,
+                    phi_end: ro.phi_end[i],
+                    steps_taken: inp.horizon,
+                    den_w,
+                    den_term,
+                    min_feas: ro.min_feas[i],
+                    dis_pen,
+                },
+                ro.value_end[i],
+                ext.value_weight,
+                ro.log_feas_sums[i],
+                ext.feas_log_weight,
+            );
+            if exact_1step && pol_logits.is_some() {
+                score -= 0.5 * ext.policy_weight * probs[0][seqs[i][0] % n_act];
+            }
             if score < best_score {
                 best_score = score;
                 best_actions = seqs[i].clone();
                 best_cell = z_cell;
-                best_feas = min_feas[i];
-                best_dis = dis_sums[i] / (steps_taken.max(1) as f32);
+                best_feas = ro.min_feas[i];
+                best_dis = ro.dis_sums[i] / (inp.horizon.max(1) as f32);
             }
-            scored.push((score, i, z_cell, ood_flags[i]));
+            scored.push((score, i, z_cell, ro.ood_flags[i]));
         }
-
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
         samples_2d = scored
             .iter()
             .take(12)
             .map(|&(_, _, zc, is_ood)| [zc[0], zc[1], if is_ood { 1.0 } else { 0.0 }])
             .collect();
-        let elite = (samples / 4).max(2);
-        update_cem_probs(&mut probs, &seqs, &scored, elite, inp.allowed_actions);
+        if !exact_1step {
+            let elite = (n_seq / 4).max(2);
+            update_cem_probs(&mut probs, &seqs, &scored, elite, inp.allowed_actions);
+        }
     }
 
-    // Stop only if the *winning* candidate exceeds the disagreement threshold (not max over 64).
     let disagreement_stop = inp.disagreement_threshold > 0.0
         && !inp.ensemble.is_empty()
         && best_dis > inp.disagreement_threshold;
     if disagreement_stop {
         perf.disagreement_stops += 1;
     }
-
     Ok(NeuralCemResult {
         actions: best_actions,
         evals,

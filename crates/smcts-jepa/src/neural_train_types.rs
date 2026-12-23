@@ -14,6 +14,43 @@ pub struct TrainSample {
     pub domain_id: u8,
 }
 
+/// Variable-width (`49D` legacy or `200D` rich) training transition carrying optional
+/// Monte-Carlo return supervision (`mc_return`, `next_mc_return`) and teacher policy action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RichTrainSample {
+    pub obs: Vec<f32>,
+    pub action: usize,
+    pub next_obs: Vec<f32>,
+    pub reward: f32,
+    pub progress: f32,
+    pub feasible: bool,
+    pub delta_progress: f32,
+    pub domain_id: u8,
+    pub mc_return: f32,
+    pub next_mc_return: f32,
+    pub has_value_target: bool,
+    pub teacher_action: Option<usize>,
+}
+
+impl From<&TrainSample> for RichTrainSample {
+    fn from(s: &TrainSample) -> Self {
+        Self {
+            obs: s.obs.to_vec(),
+            action: s.action,
+            next_obs: s.next_obs.to_vec(),
+            reward: s.reward,
+            progress: s.progress,
+            feasible: s.feasible,
+            delta_progress: s.delta_progress,
+            domain_id: s.domain_id,
+            mc_return: s.reward,
+            next_mc_return: 0.0,
+            has_value_target: false,
+            teacher_action: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NeuralTrainConfig {
     pub epochs: usize,
@@ -72,6 +109,42 @@ impl Default for Phase1aTrainOpts {
     }
 }
 
+/// Phase 1-B training extensions (ablatable one factor at a time alongside `Phase1aTrainOpts`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Phase1bTrainOpts {
+    pub input_dim: usize,
+    pub use_action_rf: bool,
+    pub use_film_norm: bool,
+    pub use_bce_feas: bool,
+    pub neg_feas_weight: f32,
+    pub lambda_value: f32,
+    pub lambda_policy: f32,
+    pub lambda_moment: f32,
+    pub ema_decay: f32,
+    pub cosine_lr: bool,
+    pub grad_clip_norm: f32,
+    pub rollout_batch: usize,
+}
+
+impl Default for Phase1bTrainOpts {
+    fn default() -> Self {
+        Self {
+            input_dim: OBS_INPUT_DIM,
+            use_action_rf: false,
+            use_film_norm: false,
+            use_bce_feas: false,
+            neg_feas_weight: 2.5,
+            lambda_value: 0.0,
+            lambda_policy: 0.0,
+            lambda_moment: 0.05,
+            ema_decay: 0.0,
+            cosine_lr: false,
+            grad_clip_norm: 0.0,
+            rollout_batch: 32,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NeuralTrainReport {
     pub initial_loss: f32,
@@ -107,5 +180,13 @@ pub struct NeuralTrainReport {
     pub crafter_cal_within_action_auroc: f32,
     #[serde(default)]
     pub zendo_cal_norm_mse: f32,
+    #[serde(default)]
+    pub crafter_blocked_move_auroc: f32,
+    #[serde(default)]
+    pub zendo_submit_auroc: f32,
+    #[serde(default)]
+    pub crafter_mu_norm: f32,
+    #[serde(default)]
+    pub zendo_mu_norm: f32,
     pub wall_ms: u64,
 }

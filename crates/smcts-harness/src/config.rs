@@ -1,4 +1,6 @@
-pub use crate::config_modes::{ControlMode, TargetAnchorMode, ZendoMaskMode};
+pub use crate::config_modes::{
+    ControlMode, ExecMode, TargetAnchorMode, ZendoMaskMode, ZendoPlannerMode,
+};
 use serde::{Deserialize, Serialize};
 use smcts_core::{BacktrackMode, CoreConfig, RMinusMode};
 use smcts_jepa::{EnergyConfig, EpsilonLevel};

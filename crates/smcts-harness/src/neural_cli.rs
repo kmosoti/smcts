@@ -1,6 +1,8 @@
 use crate::config::{ControlMode, TaskKind};
 use crate::live_emitter::LiveEmitter;
 use crate::neural_cli_args::parse_neural_pilot_args;
+use crate::neural_crafter::run_neural_crafter_with_diag;
+use crate::neural_diag::{CrafterEpisodeDiag, summarize_milestones};
 use crate::neural_eval::{NeuralBackend, NeuralPerfCounters, NeuralRunOptions, run_neural_episode};
 use crate::neural_schedule::build_neural_schedule;
 pub use crate::neural_train_cli::cmd_train_jepa;
@@ -148,6 +150,11 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         disagreement_threshold: p.disagreement_threshold,
         cem_horizon: p.cem_horizon,
         potential_shaping: p.potential_shaping,
+        exec_mode: p.exec_mode,
+        zendo_planner: p.zendo_planner,
+        value_weight: p.value_weight,
+        policy_weight: p.policy_weight,
+        feas_log_weight: p.feas_log_weight,
         ..NeuralRunOptions::default()
     };
     let schedule = build_neural_schedule(
@@ -168,8 +175,13 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
     let mut cfg_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut recent_events: Vec<String> = Vec::new();
     let mut all_recs: Vec<PilotRecord> = Vec::new();
+    let mut all_diags: Vec<CrafterEpisodeDiag> = Vec::new();
     let mut w = BufWriter::new(
         File::create(p.out_dir.join("pilot.jsonl")).map_err(|e| format!("create pilot: {e}"))?,
+    );
+    let mut mw = BufWriter::new(
+        File::create(p.out_dir.join("milestones.jsonl"))
+            .map_err(|e| format!("create milestones: {e}"))?,
     );
 
     for &task in &tasks {
@@ -189,17 +201,53 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
                     .base_seed
                     .checked_add(offset)
                     .ok_or_else(|| format!("seed overflow: {} + {offset}", p.base_seed))?;
-                let recs = run_neural_episode(
-                    active,
-                    active_ens,
-                    task,
-                    cfg,
-                    opts,
-                    p.max_budget,
-                    seed,
-                    &mut perf,
-                    emitter.as_mut(),
-                )?;
+                let (recs, diags) = match task {
+                    TaskKind::Crafter(ct) => run_neural_crafter_with_diag(
+                        active,
+                        active_ens,
+                        ct,
+                        cfg,
+                        opts,
+                        p.max_budget,
+                        seed,
+                        &mut perf,
+                        emitter.as_mut(),
+                    )?,
+                    TaskKind::Zendo(_) => (
+                        run_neural_episode(
+                            active,
+                            active_ens,
+                            task,
+                            cfg,
+                            opts,
+                            p.max_budget,
+                            seed,
+                            &mut perf,
+                            emitter.as_mut(),
+                        )?,
+                        Vec::new(),
+                    ),
+                };
+                for d in diags {
+                    if d.budget == p.max_budget {
+                        writeln!(
+                            mw,
+                            "{}",
+                            serde_json::to_string(&d).map_err(|e| e.to_string())?
+                        )
+                        .map_err(|e| e.to_string())?;
+                        if spindle.is_active() {
+                            spindle.record_metric(
+                                "smcts.crafter.milestone",
+                                "tier",
+                                f64::from(d.highest_milestone),
+                                "gauge",
+                                false,
+                            );
+                        }
+                    }
+                    all_diags.push(d);
+                }
                 let mut last_opt = None;
                 for r in recs {
                     writeln!(
@@ -240,6 +288,7 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         }
     }
     w.flush().map_err(|e| e.to_string())?;
+    mw.flush().map_err(|e| e.to_string())?;
     let wall_ns = t_all.elapsed().as_nanos() as u64;
     emit_pilot_finish_spindle(
         &mut spindle,
@@ -258,6 +307,13 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
     let summary = serde_json::json!({
         "backend": backend.name(),
         "base_seed": p.base_seed,
+        "exec_mode": p.exec_mode.as_str(),
+        "zendo_planner": p.zendo_planner.as_str(),
+        "value_weight": p.value_weight,
+        "policy_weight": p.policy_weight,
+        "feas_log_weight": p.feas_log_weight,
+        "spindle_accepted": spindle.stats().accepted,
+        "milestones": summarize_milestones(&all_diags, p.max_budget),
         "core_mode": if ckpt.core_mode.is_empty() { "isolated" } else { &ckpt.core_mode },
         "requested_core_mode": p.core_mode.as_str(),
         "unconfounded": true,

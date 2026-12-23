@@ -4,7 +4,7 @@ use crate::spindle_wire::{
     read_stdout_loop, spawn_adapter_with_retry, wait_child_bounded,
 };
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
@@ -43,14 +43,7 @@ pub struct SpindleSink {
     flushed_clean: bool,
 }
 
-#[must_use]
-pub fn resolve_spindle_socket(explicit: Option<&Path>) -> Option<PathBuf> {
-    explicit.map(Path::to_path_buf).or_else(|| {
-        std::env::var_os("FABRIC_SPINDLE_SOCKET")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    })
-}
+pub use crate::pilot_live::resolve_spindle_socket;
 
 impl SpindleSink {
     #[must_use]

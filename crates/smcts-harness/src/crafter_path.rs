@@ -8,10 +8,32 @@ pub const DIRS: [(isize, isize, CrafterAction); 4] = [
     (0, 1, CrafterAction::MoveDown),
 ];
 
+#[must_use]
+pub const fn dirs_rotated(rot: usize) -> [(isize, isize, CrafterAction); 4] {
+    [
+        DIRS[rot & 3],
+        DIRS[(rot + 1) & 3],
+        DIRS[(rot + 2) & 3],
+        DIRS[(rot + 3) & 3],
+    ]
+}
+
 pub fn bfs_path_where<F>(env: &CrafterEnv, stop_pred: F) -> Option<Vec<CrafterAction>>
 where
     F: Fn(&CrafterEnv, usize, usize) -> bool,
 {
+    bfs_path_where_rotated(env, 0, stop_pred)
+}
+
+pub fn bfs_path_where_rotated<F>(
+    env: &CrafterEnv,
+    rot: usize,
+    stop_pred: F,
+) -> Option<Vec<CrafterAction>>
+where
+    F: Fn(&CrafterEnv, usize, usize) -> bool,
+{
+    let dirs = dirs_rotated(rot);
     let snap = env.snapshot();
     let (w, h) = (snap.width as usize, snap.height as usize);
     let start = (snap.player_x as usize, snap.player_y as usize);
@@ -32,7 +54,7 @@ where
             path.reverse();
             return Some(path);
         }
-        for &(dx, dy, act) in &DIRS {
+        for &(dx, dy, act) in &dirs {
             let (nx, ny) = (cx as isize + dx, cy as isize + dy);
             if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
                 let (ux, uy) = (nx as usize, ny as usize);
@@ -115,19 +137,21 @@ pub fn keeps_targets_reachable(env: &CrafterEnv, block_x: isize, block_y: isize)
     }
 }
 
-fn find_safe_approach(
+fn find_safe_approach_rotated(
     env: &CrafterEnv,
     target: Tile,
     action: CrafterAction,
+    rot: usize,
 ) -> Option<Vec<CrafterAction>> {
+    let dirs = dirs_rotated(rot);
     let snap = env.snapshot();
     let (w, h) = (snap.width as isize, snap.height as isize);
     let ok = |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < h;
     let (cx0, cy0) = (isize::from(snap.player_x), isize::from(snap.player_y));
 
-    let mut p = bfs_path_where(env, |e, cx, cy| {
+    let mut p = bfs_path_where_rotated(env, rot, |e, cx, cy| {
         let (bx, by) = (cx as isize, cy as isize);
-        DIRS.iter().any(|&(dx, dy, _)| {
+        dirs.iter().any(|&(dx, dy, _)| {
             let (ax, ay, tx, ty) = (bx + dx, by + dy, bx + 2 * dx, by + 2 * dy);
             ok(ax, ay)
                 && ok(tx, ty)
@@ -147,7 +171,7 @@ fn find_safe_approach(
         ex += d.0;
         ey += d.1;
     }
-    let &(_, _, move_act) = DIRS.iter().find(|&&(dx, dy, _)| {
+    let &(_, _, move_act) = dirs.iter().find(|&&(dx, dy, _)| {
         let (ax, ay, tx, ty) = (ex + dx, ey + dy, ex + 2 * dx, ey + 2 * dy);
         ok(ax, ay)
             && ok(tx, ty)
@@ -167,29 +191,39 @@ pub fn path_to_interact(
     target: Tile,
     action: CrafterAction,
 ) -> Vec<CrafterAction> {
+    path_to_interact_rotated(env, target, action, 0)
+}
+
+pub fn path_to_interact_rotated(
+    env: &CrafterEnv,
+    target: Tile,
+    action: CrafterAction,
+    rot: usize,
+) -> Vec<CrafterAction> {
+    let dirs = dirs_rotated(rot);
     let snap = env.snapshot();
     let (w, h) = (snap.width as isize, snap.height as isize);
     let ok = |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < h;
     let (cx0, cy0) = (isize::from(snap.player_x), isize::from(snap.player_y));
 
-    for &(dx, dy, move_act) in &DIRS {
+    for &(dx, dy, move_act) in &dirs {
         let (tx, ty) = (cx0 + dx, cy0 + dy);
         if ok(tx, ty) && env.tile_at(tx as u8, ty as u8) == target && env.facing_matches(move_act) {
             return vec![action];
         }
     }
 
-    if let Some(p) = find_safe_approach(env, target, action) {
+    if let Some(p) = find_safe_approach_rotated(env, target, action, rot) {
         return p;
     }
 
     if matches!(target, Tile::Zombie | Tile::Lava) {
         // Never move into a hazard to turn; instead clear an adjacent Tree lane if available.
-        if let Some(p) = find_safe_approach(env, Tile::Tree, CrafterAction::Do) {
+        if let Some(p) = find_safe_approach_rotated(env, Tile::Tree, CrafterAction::Do, rot) {
             return p;
         }
-        let mut to_tree = bfs_path_where(env, |e, cx, cy| {
-            DIRS.iter().any(|&(dx, dy, _)| {
+        let mut to_tree = bfs_path_where_rotated(env, rot, |e, cx, cy| {
+            dirs.iter().any(|&(dx, dy, _)| {
                 let (nx, ny) = (cx as isize + dx, cy as isize + dy);
                 ok(nx, ny) && e.tile_at(nx as u8, ny as u8) == Tile::Tree
             })
@@ -201,15 +235,15 @@ pub fn path_to_interact(
         return to_tree;
     }
 
-    let mut seq = bfs_path_where(env, |e, cx, cy| {
-        DIRS.iter().any(|&(dx, dy, _)| {
+    let mut seq = bfs_path_where_rotated(env, rot, |e, cx, cy| {
+        dirs.iter().any(|&(dx, dy, _)| {
             let (nx, ny) = (cx as isize + dx, cy as isize + dy);
             ok(nx, ny) && e.tile_at(nx as u8, ny as u8) == target
         })
     })
     .unwrap_or_default();
     if seq.is_empty() {
-        for &(dx, dy, move_act) in &DIRS {
+        for &(dx, dy, move_act) in &dirs {
             let (tx, ty) = (cx0 + dx, cy0 + dy);
             if ok(tx, ty) && env.tile_at(tx as u8, ty as u8) == target {
                 if !env.facing_matches(move_act) {

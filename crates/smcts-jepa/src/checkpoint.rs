@@ -1,5 +1,7 @@
 use crate::core_mode::CoreModulationWeights;
 use crate::embed::{LATENT_DIM, LatentVec};
+use crate::ext_weights::{JepaExtWeights, apply_film_norm_cpu};
+use crate::rich_obs::RICH_OBS_INPUT_DIM;
 pub use crate::sigreg::{
     fit_orthogonal_projector, fit_pca_projector, sigreg_diagnostics_from_latents,
 };
@@ -36,6 +38,7 @@ pub struct NeuralStepOutput {
     pub feasibility_prob: f32,
     pub progress_readout: f32,
     pub denoiser_penalty: f32,
+    pub value: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +80,8 @@ pub struct JepaCheckpoint {
     pub denoiser_head: Option<DenseWeights>,
     #[serde(default)]
     pub film_params: Option<CoreModulationWeights>,
+    #[serde(default)]
+    pub ext: Option<JepaExtWeights>,
 }
 
 fn gelu_scalar(x: f32) -> f32 {
@@ -88,21 +93,7 @@ fn sigmoid_scalar(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-30.0, 30.0)).exp())
 }
 
-#[must_use]
-pub fn pack_obs_input(obs_features: &LatentVec, local_patch: &[u8]) -> [f32; OBS_INPUT_DIM] {
-    let mut out = [0.0f32; OBS_INPUT_DIM];
-    for (dst, &src) in out.iter_mut().take(LATENT_DIM).zip(obs_features.iter()) {
-        *dst = if src.is_finite() {
-            src.clamp(-4.0, 4.0)
-        } else {
-            0.0
-        };
-    }
-    for (i, &tile) in local_patch.iter().take(25).enumerate() {
-        out[LATENT_DIM + i] = f32::from(tile.min(13)) / 13.0;
-    }
-    out
-}
+pub use crate::rich_obs::pack_obs_input;
 
 impl JepaCheckpoint {
     pub fn validate(&self) -> Result<(), String> {
@@ -110,7 +101,8 @@ impl JepaCheckpoint {
             return Err(format!("unexpected ckpt schema `{}`", self.schema));
         }
         let a = self.arch;
-        if a.input_dim != OBS_INPUT_DIM
+        let valid_in = a.input_dim == OBS_INPUT_DIM || a.input_dim == RICH_OBS_INPUT_DIM;
+        if !valid_in
             || a.latent_dim != NEURAL_LATENT_DIM
             || a.action_dim != ACTION_DIM
             || a.hidden_dim == 0
@@ -136,6 +128,9 @@ impl JepaCheckpoint {
         }
         if let Some(ref fp) = self.film_params {
             fp.validate(a.latent_dim)?;
+        }
+        if let Some(ref ext) = self.ext {
+            ext.validate(a)?;
         }
         if self.proj_w.len() != LATENT_DIM * NEURAL_LATENT_DIM {
             return Err("proj_w length mismatch".to_string());
@@ -183,34 +178,40 @@ impl JepaCheckpoint {
             + self.film_params.as_ref().map_or(0, |f| {
                 f.domain_gamma.len() + f.domain_beta.len() + lin(&f.gate_w) + lin(&f.value_w)
             })
+            + self.ext.as_ref().map_or(0, JepaExtWeights::param_count)
     }
 
     #[must_use]
     pub fn encode_cpu(&self, obs: &[f32; OBS_INPUT_DIM]) -> [f32; NEURAL_LATENT_DIM] {
-        self.encode_cpu_domain(obs, 0)
+        self.encode_cpu_slice(obs, 0)
     }
-
     #[must_use]
-    pub fn encode_cpu_domain(
-        &self,
-        obs: &[f32; OBS_INPUT_DIM],
-        domain_id: u8,
-    ) -> [f32; NEURAL_LATENT_DIM] {
+    pub fn encode_cpu_domain(&self, obs: &[f32; OBS_INPUT_DIM], d: u8) -> [f32; NEURAL_LATENT_DIM] {
+        self.encode_cpu_slice(obs, d)
+    }
+    #[must_use]
+    pub fn encode_cpu_slice(&self, obs: &[f32], domain_id: u8) -> [f32; NEURAL_LATENT_DIM] {
         let h1: Vec<f32> = self
             .ln1
             .forward(&self.enc1.forward(obs))
             .into_iter()
             .map(gelu_scalar)
             .collect();
-        let h2_raw = self.ln2.forward(&self.enc2.forward(&h1));
-        let h2: Vec<f32> = h2_raw
+        let h2: Vec<f32> = self
+            .ln2
+            .forward(&self.enc2.forward(&h1))
             .into_iter()
             .zip(h1.iter())
             .map(|(v, &r)| gelu_scalar(v) + r)
             .collect();
         let mut z_vec = self.enc_out.forward(&h2);
+        let film_norm = self.ext.as_ref().is_some_and(|e| e.film_norm);
         if let Some(ref fp) = self.film_params {
-            z_vec = fp.apply_cpu(&z_vec, domain_id);
+            z_vec = if film_norm {
+                apply_film_norm_cpu(fp, &z_vec, domain_id)
+            } else {
+                fp.apply_cpu(&z_vec, domain_id)
+            };
         }
         let mut z = [0.0f32; NEURAL_LATENT_DIM];
         for (dst, &src) in z.iter_mut().zip(z_vec.iter()) {
@@ -218,7 +219,6 @@ impl JepaCheckpoint {
         }
         z
     }
-
     #[must_use]
     pub fn predict_step_cpu(
         &self,
@@ -227,7 +227,6 @@ impl JepaCheckpoint {
     ) -> NeuralStepOutput {
         self.predict_step_cpu_domain(z, action, 0)
     }
-
     #[must_use]
     pub fn predict_step_cpu_domain(
         &self,
@@ -245,38 +244,79 @@ impl JepaCheckpoint {
             .into_iter()
             .map(gelu_scalar)
             .collect();
-        let h2_raw = self.pln2.forward(&self.pred2.forward(&h1));
-        let h2: Vec<f32> = h2_raw
+        let h2: Vec<f32> = self
+            .pln2
+            .forward(&self.pred2.forward(&h1))
             .into_iter()
             .zip(h1.iter())
             .map(|(v, &r)| gelu_scalar(v) + r)
             .collect();
         let mut dz = self.pred_out.forward(&h2);
-        if let Some(ref fp) = self.film_params {
-            dz = fp.apply_cpu(&dz, domain_id);
+        let film_norm = self.ext.as_ref().is_some_and(|e| e.film_norm);
+        if let Some(fp) = self
+            .ext
+            .as_ref()
+            .and_then(|e| e.pred_film.as_ref())
+            .or(self.film_params.as_ref())
+        {
+            dz = if film_norm {
+                apply_film_norm_cpu(fp, &dz, domain_id)
+            } else {
+                fp.apply_cpu(&dz, domain_id)
+            };
         }
         let mut z_next = [0.0f32; NEURAL_LATENT_DIM];
         for ((dst, &zi), &di) in z_next.iter_mut().zip(z.iter()).zip(dz.iter()) {
             *dst = zi + di;
         }
-        let rf = self.head_rf.forward(&z_next);
         let temp = self.effective_feas_temp();
-        let prog = z_next[PROGRESS_SLICE_START..NEURAL_LATENT_DIM]
-            .iter()
-            .copied()
-            .sum::<f32>()
-            / (NEURAL_LATENT_DIM - PROGRESS_SLICE_START) as f32;
-        let denoiser_penalty = self
-            .denoiser_head
+        let (reward, feas_logit, progress_readout) = self
+            .ext
             .as_ref()
-            .map_or(0.0, |dh| dh.forward(&z_next)[0].max(0.0));
+            .and_then(|e| e.predict_rf_action_cpu(z, &act_vec, &z_next))
+            .map_or_else(
+                || {
+                    let rf = self.head_rf.forward(&z_next);
+                    let p: f32 = z_next[PROGRESS_SLICE_START..].iter().sum::<f32>()
+                        / (NEURAL_LATENT_DIM - PROGRESS_SLICE_START) as f32;
+                    (rf[0], rf[1], sigmoid_scalar(p))
+                },
+                |[r, f, p]| (r, f, sigmoid_scalar(p)),
+            );
         NeuralStepOutput {
             z_next,
-            reward: rf[0],
-            feasibility_prob: sigmoid_scalar(rf[1] / temp),
-            progress_readout: sigmoid_scalar(prog),
-            denoiser_penalty,
+            reward,
+            feasibility_prob: sigmoid_scalar(feas_logit / temp),
+            progress_readout,
+            denoiser_penalty: self
+                .denoiser_head
+                .as_ref()
+                .map_or(0.0, |dh| dh.forward(&z_next)[0].max(0.0)),
+            value: self
+                .ext
+                .as_ref()
+                .and_then(|e| e.predict_value_cpu(&z_next))
+                .unwrap_or(0.0),
         }
+    }
+    #[must_use]
+    pub fn domain_mu_prior_cell(&self, domain_id: u8) -> LatentVec {
+        let mu = self
+            .ext
+            .as_ref()
+            .and_then(|e| e.domain_mu_prior(domain_id))
+            .unwrap_or([0.0f32; NEURAL_LATENT_DIM]);
+        self.project_to_cell(&mu)
+    }
+    #[must_use]
+    pub fn predict_policy_cpu(
+        &self,
+        z: &[f32; NEURAL_LATENT_DIM],
+        domain_id: u8,
+    ) -> Option<Vec<f32>> {
+        self.ext
+            .as_ref()
+            .and_then(|e| e.predict_policy_cpu(z, domain_id))
     }
 
     #[must_use]

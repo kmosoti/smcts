@@ -1,4 +1,6 @@
-use crate::crafter_path::{DIRS, bfs_path_where, keeps_targets_reachable, path_to_interact};
+use crate::crafter_path::{
+    DIRS, bfs_path_where_rotated, dirs_rotated, keeps_targets_reachable, path_to_interact_rotated,
+};
 use crate::schemas::CrafterSubgoal;
 use smcts_verifier::{
     CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask, CrafterViolation, SegmentViolation,
@@ -124,7 +126,9 @@ fn path_to_place(
     env: &CrafterEnv,
     place_act: CrafterAction,
     near_table: bool,
+    rot: usize,
 ) -> Vec<CrafterAction> {
+    let dirs = dirs_rotated(rot);
     let snap = env.snapshot();
     let (w, h) = (snap.width as isize, snap.height as isize);
     let ok = |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < h;
@@ -139,7 +143,7 @@ fn path_to_place(
     let cur_x = isize::from(snap.player_x);
     let cur_y = isize::from(snap.player_y);
     if near_table && is_near_table(cur_x, cur_y) {
-        for &(dx, dy, move_act) in &DIRS {
+        for &(dx, dy, move_act) in &dirs {
             let fx = cur_x + dx;
             let fy = cur_y + dy;
             if env.facing_matches(move_act)
@@ -167,15 +171,16 @@ fn path_to_place(
                 if open < min_open {
                     continue;
                 }
-                for &(dx, dy, move_act) in &DIRS {
+                for &(dx, dy, move_act) in &dirs {
                     let (ax, ay, fx, fy) = (px - dx, py - dy, px + dx, py + dy);
                     if ok(ax, ay)
                         && ok(fx, fy)
                         && env.tile_at(ax as u8, ay as u8).is_walkable()
                         && env.tile_at(fx as u8, fy as u8).is_placeable()
                         && keeps_targets_reachable(env, fx, fy)
-                        && let Some(mut p) =
-                            bfs_path_where(env, |_, cx, cy| (cx, cy) == (ax as usize, ay as usize))
+                        && let Some(mut p) = bfs_path_where_rotated(env, rot, |_, cx, cy| {
+                            (cx, cy) == (ax as usize, ay as usize)
+                        })
                     {
                         p.push(move_act);
                         p.push(place_act);
@@ -191,7 +196,7 @@ fn path_to_place(
     Vec::new()
 }
 
-fn path_to_craft_iron(env: &CrafterEnv) -> Vec<CrafterAction> {
+fn path_to_craft_iron(env: &CrafterEnv, rot: usize) -> Vec<CrafterAction> {
     let snap = env.snapshot();
     let (w, h) = (snap.width as isize, snap.height as isize);
     let ok = |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < h;
@@ -208,35 +213,56 @@ fn path_to_craft_iron(env: &CrafterEnv) -> Vec<CrafterAction> {
     if adj_both(env, cx0, cy0) {
         return vec![CrafterAction::MakeIronPickaxe];
     }
-    if let Some(mut p) = bfs_path_where(env, |e, cx, cy| adj_both(e, cx as isize, cy as isize)) {
+    if let Some(mut p) =
+        bfs_path_where_rotated(env, rot, |e, cx, cy| adj_both(e, cx as isize, cy as isize))
+    {
         p.push(CrafterAction::MakeIronPickaxe);
         if p.len() > 4 {
             p.truncate(4);
         }
         return p;
     }
-    path_to_interact(env, Tile::Table, CrafterAction::MakeIronPickaxe)
+    path_to_interact_rotated(env, Tile::Table, CrafterAction::MakeIronPickaxe, rot)
 }
 
 #[must_use]
 pub fn guided_segment(env: &CrafterEnv, subgoal: CrafterSubgoal) -> Vec<CrafterAction> {
+    guided_segment_rotated(env, subgoal, 0)
+}
+
+#[must_use]
+pub fn guided_segment_rotated(
+    env: &CrafterEnv,
+    subgoal: CrafterSubgoal,
+    rot: usize,
+) -> Vec<CrafterAction> {
     match subgoal {
-        CrafterSubgoal::GatherWood(_) => path_to_interact(env, Tile::Tree, CrafterAction::Do),
-        CrafterSubgoal::PlaceTable => path_to_place(env, CrafterAction::PlaceTable, false),
+        CrafterSubgoal::GatherWood(_) => {
+            path_to_interact_rotated(env, Tile::Tree, CrafterAction::Do, rot)
+        }
+        CrafterSubgoal::PlaceTable => path_to_place(env, CrafterAction::PlaceTable, false, rot),
         CrafterSubgoal::CraftWoodPickaxe => {
-            path_to_interact(env, Tile::Table, CrafterAction::MakeWoodPickaxe)
+            path_to_interact_rotated(env, Tile::Table, CrafterAction::MakeWoodPickaxe, rot)
         }
-        CrafterSubgoal::GatherStone(_) => path_to_interact(env, Tile::Stone, CrafterAction::Do),
-        CrafterSubgoal::GatherCoal(_) => path_to_interact(env, Tile::Coal, CrafterAction::Do),
+        CrafterSubgoal::GatherStone(_) => {
+            path_to_interact_rotated(env, Tile::Stone, CrafterAction::Do, rot)
+        }
+        CrafterSubgoal::GatherCoal(_) => {
+            path_to_interact_rotated(env, Tile::Coal, CrafterAction::Do, rot)
+        }
         CrafterSubgoal::CraftStonePickaxe => {
-            path_to_interact(env, Tile::Table, CrafterAction::MakeStonePickaxe)
+            path_to_interact_rotated(env, Tile::Table, CrafterAction::MakeStonePickaxe, rot)
         }
-        CrafterSubgoal::GatherIron(_) => path_to_interact(env, Tile::Iron, CrafterAction::Do),
-        CrafterSubgoal::PlaceFurnace => path_to_place(env, CrafterAction::PlaceFurnace, true),
-        CrafterSubgoal::CraftIronPickaxe => path_to_craft_iron(env),
+        CrafterSubgoal::GatherIron(_) => {
+            path_to_interact_rotated(env, Tile::Iron, CrafterAction::Do, rot)
+        }
+        CrafterSubgoal::PlaceFurnace => path_to_place(env, CrafterAction::PlaceFurnace, true, rot),
+        CrafterSubgoal::CraftIronPickaxe => path_to_craft_iron(env, rot),
         CrafterSubgoal::CraftWoodSword => {
-            path_to_interact(env, Tile::Table, CrafterAction::MakeWoodSword)
+            path_to_interact_rotated(env, Tile::Table, CrafterAction::MakeWoodSword, rot)
         }
-        CrafterSubgoal::DefeatZombie => path_to_interact(env, Tile::Zombie, CrafterAction::Do),
+        CrafterSubgoal::DefeatZombie => {
+            path_to_interact_rotated(env, Tile::Zombie, CrafterAction::Do, rot)
+        }
     }
 }

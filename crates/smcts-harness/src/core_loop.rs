@@ -89,6 +89,16 @@ pub fn find_or_alloc_query_cell(
     z: &LatentVec,
     allow_unit_root: bool,
 ) -> (HyperCell, Lit) {
+    find_or_alloc_query_cell_with_radius(core, registry, z, allow_unit_root, 0.04)
+}
+
+pub fn find_or_alloc_query_cell_with_radius(
+    core: &mut SmctsCore,
+    registry: &mut CellRegistry,
+    z: &LatentVec,
+    allow_unit_root: bool,
+    neural_radius: f32,
+) -> (HyperCell, Lit) {
     for cell in registry.active_cells() {
         if cell.contains(z)
             && let Some(v) = core.arena().get(AtomKind::Cell(cell.id))
@@ -103,8 +113,7 @@ pub fn find_or_alloc_query_cell(
     } else if allow_unit_root {
         point_box_around(z, 0.25)
     } else {
-        // Tight local exclusion cell for neural mode (< 5% median state coverage).
-        point_box_around(z, 0.04)
+        point_box_around(z, neural_radius.clamp(0.02, 0.20))
     };
     let cell = HyperCell {
         id,

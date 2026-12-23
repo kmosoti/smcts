@@ -1,11 +1,15 @@
-use crate::action_codec::encode_action_vec;
-use crate::checkpoint::{ACTION_DIM, OBS_INPUT_DIM};
-use crate::core_mode::{DomainFilter, compute_step_sample_weight};
+use crate::action_codec::{ZENDO_EXP_COUNT, encode_action_vec};
+use crate::checkpoint::{ACTION_DIM, NEURAL_LATENT_DIM};
+use crate::core_mode::{DOMAIN_ZENDO, compute_step_sample_weight};
+use crate::ext_weights::POLICY_ACTION_DIM;
 use crate::neural_burn::NeuralJepaModel;
-use crate::neural_train::TrainSample;
+use crate::neural_loss::radial_chi_sq_tail_loss;
+use crate::neural_train_types::RichTrainSample;
 pub use crate::train_calib::{
-    CalibContext, CalibMetrics, calibrate_d_cal, encode_all_latents, eval_validation_full,
+    CalibContext, CalibMetrics, calibrate_d_cal, compute_domain_means, encode_all_latents,
+    eval_validation_full, roc_auc_fast,
 };
+pub use crate::train_metrics::{filter_samples_by_domain_rich, fisher_yates_shuffle};
 use crate::world_model::splitmix64;
 use burn::prelude::*;
 use burn::tensor::TensorData;
@@ -18,99 +22,141 @@ pub struct TrainBatch {
     pub rew: Tensor<2>,
     pub prog: Tensor<2>,
     pub feas: Tensor<2>,
+    pub feas_weights: Tensor<2>,
     pub weights: Tensor<2>,
+    pub mc_ret: Tensor<2>,
+    pub next_mc_ret: Tensor<2>,
+    pub val_mask: Tensor<2>,
+    pub pol_onehot: Tensor<2>,
+    pub pol_mask: Tensor<2>,
 }
 
-pub fn filter_samples_by_domain(
-    samples: &[TrainSample],
-    domains: &[u8],
-    filter: DomainFilter,
-) -> (Vec<TrainSample>, Vec<u8>, Vec<usize>) {
-    let mut out_s = Vec::with_capacity(samples.len());
-    let mut out_d = Vec::with_capacity(samples.len());
-    let mut kept_idx = Vec::with_capacity(samples.len());
-    for (i, &s) in samples.iter().enumerate() {
-        let d = domains.get(i).copied().unwrap_or(s.domain_id);
-        if filter.matches(d) {
-            out_s.push(s);
-            out_d.push(d);
-            kept_idx.push(i);
-        }
-    }
-    (out_s, out_d, kept_idx)
-}
-
-pub fn fisher_yates_shuffle(slice: &mut [usize], rng: &mut u64) {
-    for i in (1..slice.len()).rev() {
-        *rng = splitmix64(*rng);
-        let j = (*rng as usize) % (i + 1);
-        slice.swap(i, j);
-    }
-}
-
-pub fn build_batch(
-    samples: &[TrainSample],
+#[allow(clippy::too_many_arguments)]
+pub fn build_batch_rich(
+    samples: &[RichTrainSample],
     domains: &[u8],
     indices: &[usize],
+    input_dim: usize,
     device: &Device,
     noise_std: f32,
     progress_boost: f32,
+    neg_feas_weight: f32,
     rng: &mut u64,
 ) -> TrainBatch {
     let b = indices.len();
-    let mut next_obs = Vec::with_capacity(b * OBS_INPUT_DIM);
+    let mut next_obs = Vec::with_capacity(b * input_dim);
     let mut rew = Vec::with_capacity(b);
     let mut prog = Vec::with_capacity(b);
     let mut feas = Vec::with_capacity(b);
+    let mut feas_w = Vec::with_capacity(b);
     let mut weights = Vec::with_capacity(b);
-    for &idx in indices {
+    let mut mc_ret = Vec::with_capacity(b);
+    let mut next_mc = Vec::with_capacity(b);
+    let mut val_mask = Vec::with_capacity(b);
+    let mut pol_oh = vec![0.0f32; b * POLICY_ACTION_DIM];
+    let mut pol_mask = Vec::with_capacity(b);
+    let neg_w = neg_feas_weight.max(1.0);
+    for (row, &idx) in indices.iter().enumerate() {
         let s = &samples[idx];
         let d = domains.get(idx).copied().unwrap_or(s.domain_id);
-        next_obs.extend_from_slice(&s.next_obs);
+        next_obs.extend_from_slice(&s.next_obs[..input_dim]);
         rew.push(s.reward);
         prog.push(s.progress.clamp(0.0, 1.0));
         feas.push(if s.feasible { 1.0 } else { 0.0 });
-        weights.push(compute_step_sample_weight(
+        let base_w = compute_step_sample_weight(
             d,
             s.action,
             s.feasible,
             s.delta_progress,
             progress_boost,
             progress_boost,
-        ));
+        );
+        let zendo_sub_boost = if d == DOMAIN_ZENDO && s.action >= ZENDO_EXP_COUNT && s.feasible {
+            2.5
+        } else {
+            1.0
+        };
+        let fw = if s.feasible {
+            base_w * zendo_sub_boost
+        } else {
+            base_w * neg_w
+        };
+        feas_w.push(fw);
+        weights.push(base_w);
+        mc_ret.push(s.mc_return);
+        next_mc.push(s.next_mc_return);
+        val_mask.push(if s.has_value_target { 1.0 } else { 0.0 });
+        if let Some(ta) = s.teacher_action {
+            let slot = ta % POLICY_ACTION_DIM;
+            pol_oh[row * POLICY_ACTION_DIM + slot] = 1.0;
+            pol_mask.push(1.0);
+        } else {
+            pol_mask.push(0.0);
+        }
     }
     TrainBatch {
-        obs: build_obs_tensor(samples, indices, device, noise_std, rng),
-        act: build_act_tensor(samples, indices, domains, device),
-        next_obs: Tensor::<2>::from_data(TensorData::new(next_obs, [b, OBS_INPUT_DIM]), device),
+        obs: build_obs_tensor_rich(samples, indices, input_dim, device, noise_std, rng),
+        act: build_act_tensor_rich(samples, indices, domains, device),
+        next_obs: Tensor::<2>::from_data(TensorData::new(next_obs, [b, input_dim]), device),
         rew: Tensor::<2>::from_data(TensorData::new(rew, [b, 1]), device),
         prog: Tensor::<2>::from_data(TensorData::new(prog, [b, 1]), device),
         feas: Tensor::<2>::from_data(TensorData::new(feas, [b, 1]), device),
+        feas_weights: Tensor::<2>::from_data(TensorData::new(feas_w, [b, 1]), device),
         weights: Tensor::<2>::from_data(TensorData::new(weights, [b, 1]), device),
+        mc_ret: Tensor::<2>::from_data(TensorData::new(mc_ret, [b, 1]), device),
+        next_mc_ret: Tensor::<2>::from_data(TensorData::new(next_mc, [b, 1]), device),
+        val_mask: Tensor::<2>::from_data(TensorData::new(val_mask, [b, 1]), device),
+        pol_onehot: Tensor::<2>::from_data(TensorData::new(pol_oh, [b, POLICY_ACTION_DIM]), device),
+        pol_mask: Tensor::<2>::from_data(TensorData::new(pol_mask, [b, 1]), device),
     }
 }
 
-pub fn add_input_noise(
-    obs: &[f32; OBS_INPUT_DIM],
-    std: f32,
+pub fn build_obs_tensor_rich(
+    samples: &[RichTrainSample],
+    indices: &[usize],
+    input_dim: usize,
+    device: &Device,
+    noise_std: f32,
     rng: &mut u64,
-) -> [f32; OBS_INPUT_DIM] {
-    if std <= 0.0 {
-        return *obs;
+) -> Tensor<2> {
+    let b = indices.len();
+    let mut obs = Vec::with_capacity(b * input_dim);
+    for &idx in indices {
+        let src = &samples[idx].obs[..input_dim];
+        if noise_std <= 0.0 {
+            obs.extend_from_slice(src);
+        } else {
+            for &v in src {
+                *rng = splitmix64(*rng);
+                let u1 = (((*rng >> 40) as f32) + 1.0) / 16_777_217.0;
+                *rng = splitmix64(*rng);
+                let u2 = ((*rng >> 40) as f32) / 16_777_216.0;
+                let g = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos();
+                obs.push(v + g * noise_std);
+            }
+        }
     }
-    let mut out = *obs;
-    for slot in &mut out {
-        *rng = splitmix64(*rng);
-        let u1 = (((*rng >> 40) as f32) + 1.0) / 16_777_217.0;
-        *rng = splitmix64(*rng);
-        let u2 = ((*rng >> 40) as f32) / 16_777_216.0;
-        let g = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos();
-        *slot += g * std;
-    }
-    out
+    Tensor::<2>::from_data(TensorData::new(obs, [b, input_dim]), device)
 }
 
-/// Groups contiguous episode step indices of length `horizon` for multi-step rollout loss.
+pub fn build_act_tensor_rich(
+    samples: &[RichTrainSample],
+    indices: &[usize],
+    domains: &[u8],
+    device: &Device,
+) -> Tensor<2> {
+    let b = indices.len();
+    let mut act = vec![0.0f32; b * ACTION_DIM];
+    for (row, &idx) in indices.iter().enumerate() {
+        let d = domains.get(idx).copied().unwrap_or(samples[idx].domain_id);
+        let av = encode_action_vec(d, samples[idx].action);
+        act[row * ACTION_DIM..(row + 1) * ACTION_DIM].copy_from_slice(&av);
+    }
+    Tensor::<2>::from_data(TensorData::new(act, [b, ACTION_DIM]), device)
+}
+
+/// Groups contiguous episode step indices of length `horizon` (ignoring `step == u16::MAX`
+/// counterfactual probes) for multi-step rollout loss.
 #[must_use]
 pub fn build_rollout_sequences(meta: &[(u64, u16, u8)], horizon: usize) -> Vec<Vec<usize>> {
     if horizon <= 1 || meta.is_empty() {
@@ -118,6 +164,9 @@ pub fn build_rollout_sequences(meta: &[(u64, u16, u8)], horizon: usize) -> Vec<V
     }
     let mut by_ep: BTreeMap<u64, Vec<(u16, usize)>> = BTreeMap::new();
     for (idx, &(ep_id, step, _)) in meta.iter().enumerate() {
+        if step == u16::MAX {
+            continue;
+        }
         by_ep.entry(ep_id).or_default().push((step, idx));
     }
     let mut seqs = Vec::new();
@@ -135,38 +184,6 @@ pub fn build_rollout_sequences(meta: &[(u64, u16, u8)], horizon: usize) -> Vec<V
         }
     }
     seqs
-}
-
-pub fn build_obs_tensor(
-    samples: &[TrainSample],
-    indices: &[usize],
-    device: &Device,
-    noise_std: f32,
-    rng: &mut u64,
-) -> Tensor<2> {
-    let b = indices.len();
-    let mut obs = Vec::with_capacity(b * OBS_INPUT_DIM);
-    for &idx in indices {
-        let noisy = add_input_noise(&samples[idx].obs, noise_std, rng);
-        obs.extend_from_slice(&noisy);
-    }
-    Tensor::<2>::from_data(TensorData::new(obs, [b, OBS_INPUT_DIM]), device)
-}
-
-pub fn build_act_tensor(
-    samples: &[TrainSample],
-    indices: &[usize],
-    domains: &[u8],
-    device: &Device,
-) -> Tensor<2> {
-    let b = indices.len();
-    let mut act = vec![0.0f32; b * ACTION_DIM];
-    for (row, &idx) in indices.iter().enumerate() {
-        let d = domains.get(idx).copied().unwrap_or(samples[idx].domain_id);
-        let av = encode_action_vec(d, samples[idx].action);
-        act[row * ACTION_DIM..(row + 1) * ACTION_DIM].copy_from_slice(&av);
-    }
-    Tensor::<2>::from_data(TensorData::new(act, [b, ACTION_DIM]), device)
 }
 
 /// Tracks uniform, Fisher-Yates shuffled rollout-window draws and exact coverage metrics.
@@ -251,15 +268,19 @@ impl RolloutWindowSampler {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compute_rollout_loss(
+pub fn compute_rollout_loss_ext(
     model: &NeuralJepaModel,
-    train: &[TrainSample],
+    target_enc: &NeuralJepaModel,
+    train: &[RichTrainSample],
     train_domains: &[u8],
     seqs: &[Vec<usize>],
     picked_ids: &[usize],
+    input_dim: usize,
     horizon: usize,
     use_film: bool,
+    film_norm: bool,
     noise_std: f32,
+    lambda_radial_tail: f32,
     device: &Device,
     rng_state: &mut u64,
 ) -> Option<Tensor<1>> {
@@ -272,29 +293,35 @@ pub fn compute_rollout_loss(
         let ds: Vec<u8> = init_idx.iter().map(|&i| train_domains[i]).collect();
         crate::neural_burn::domain_onehot_tensor(&ds, device)
     });
-    let mut z_roll = model.encode_mod(
-        build_obs_tensor(train, &init_idx, device, noise_std, rng_state),
+    let mut z_roll = model.encode_mod_ext(
+        build_obs_tensor_rich(train, &init_idx, input_dim, device, noise_std, rng_state),
         r_doh.as_ref(),
+        film_norm,
     );
     let mut roll_acc: Option<Tensor<1>> = None;
     for h_step in 0..horizon {
         let st_idx: Vec<usize> = picked.iter().map(|s| s[h_step]).collect();
-        let a_t = build_act_tensor(train, &st_idx, train_domains, device);
-        let (z_nxt, _) = model.predict_mod(z_roll, a_t, r_doh.as_ref());
-        let mut tn = Vec::with_capacity(st_idx.len() * OBS_INPUT_DIM);
+        let a_t = build_act_tensor_rich(train, &st_idx, train_domains, device);
+        let (z_nxt, _, _) = model.predict_mod_ext(z_roll, a_t, r_doh.as_ref(), film_norm, false);
+        let mut tn = Vec::with_capacity(st_idx.len() * input_dim);
         for &si in &st_idx {
-            tn.extend_from_slice(&train[si].next_obs);
+            tn.extend_from_slice(&train[si].next_obs[..input_dim]);
         }
-        let tgt = model
-            .encode_mod(
-                Tensor::<2>::from_data(TensorData::new(tn, [st_idx.len(), OBS_INPUT_DIM]), device),
+        let tgt = target_enc
+            .encode_mod_ext(
+                Tensor::<2>::from_data(TensorData::new(tn, [st_idx.len(), input_dim]), device),
                 r_doh.as_ref(),
+                film_norm,
             )
             .detach();
-        let step_mse = (z_nxt.clone() - tgt).powf_scalar(2.0).mean();
+        let mut step_loss = (z_nxt.clone() - tgt).powf_scalar(2.0).mean();
+        if lambda_radial_tail > 0.0 {
+            step_loss = step_loss
+                + radial_chi_sq_tail_loss(z_nxt.clone(), NEURAL_LATENT_DIM) * lambda_radial_tail;
+        }
         roll_acc = Some(match roll_acc {
-            Some(acc) => acc + step_mse,
-            None => step_mse,
+            Some(acc) => acc + step_loss,
+            None => step_loss,
         });
         z_roll = z_nxt;
     }

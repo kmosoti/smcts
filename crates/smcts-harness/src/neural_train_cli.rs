@@ -24,6 +24,19 @@ pub struct TrainJepaArgs {
     pub use_cuda: bool,
     pub harvest_if_missing: bool,
     pub rebalance: bool,
+    pub rich_obs: bool,
+    pub action_rf: bool,
+    pub film_norm: bool,
+    pub bce_feas: bool,
+    pub neg_feas_weight: f32,
+    pub lambda_value: f32,
+    pub lambda_policy: f32,
+    pub lambda_moment: f32,
+    pub ema_decay: f32,
+    pub cosine_lr: bool,
+    pub grad_clip: f32,
+    pub rollout_batch: usize,
+    pub max_train_records: Option<usize>,
 }
 
 impl Default for TrainJepaArgs {
@@ -50,6 +63,19 @@ impl Default for TrainJepaArgs {
             use_cuda: true,
             harvest_if_missing: false,
             rebalance: false,
+            rich_obs: false,
+            action_rf: false,
+            film_norm: false,
+            bce_feas: false,
+            neg_feas_weight: 1.0,
+            lambda_value: 0.0,
+            lambda_policy: 0.0,
+            lambda_moment: 0.0,
+            ema_decay: 0.0,
+            cosine_lr: false,
+            grad_clip: 0.0,
+            rollout_batch: 0,
+            max_train_records: None,
         }
     }
 }
@@ -70,9 +96,7 @@ pub fn parse_train_jepa_args(args: &[String]) -> Result<TrainJepaArgs, String> {
             "--out" => p.ckpt_out = PathBuf::from(next_v(&mut i)?),
             "--report" => p.report_out = PathBuf::from(next_v(&mut i)?),
             "--epochs" => p.epochs = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
-            "--batch-size" => {
-                p.batch_size = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
-            }
+            "--batch-size" => p.batch_size = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--hidden" => p.hidden_dim = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--lr" => p.lr = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--seed" => p.seed = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
@@ -114,48 +138,36 @@ pub fn parse_train_jepa_args(args: &[String]) -> Result<TrainJepaArgs, String> {
             "--cpu" => p.use_cuda = false,
             "--harvest-if-missing" => p.harvest_if_missing = true,
             "--rebalance-milestones" => p.rebalance = true,
+            "--rich-obs" => p.rich_obs = true,
+            "--action-rf" => p.action_rf = true,
+            "--film-norm" => p.film_norm = true,
+            "--bce-feas" => p.bce_feas = true,
+            "--neg-feas-weight" => {
+                p.neg_feas_weight = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--lambda-value" => {
+                p.lambda_value = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--lambda-policy" => {
+                p.lambda_policy = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--lambda-moment" => {
+                p.lambda_moment = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--ema-decay" => p.ema_decay = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
+            "--cosine-lr" => p.cosine_lr = true,
+            "--grad-clip" => p.grad_clip = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?,
+            "--rollout-batch" => {
+                p.rollout_batch = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--max-train-records" => {
+                p.max_train_records = Some(next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?);
+            }
             other => return Err(format!("unknown flag for train-jepa: {other}")),
         }
         i += 1;
     }
     Ok(p)
-}
-
-#[cfg(feature = "neural-burn")]
-type LoadedSplit = (
-    Vec<smcts_jepa::neural_train::TrainSample>,
-    Vec<(u64, u16, u8)>,
-    Vec<u64>,
-);
-
-#[cfg(feature = "neural-burn")]
-fn load_samples_with_meta(path: &std::path::Path) -> Result<LoadedSplit, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut out = Vec::new();
-    let mut meta = Vec::new();
-    let mut seeds = Vec::new();
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let r: crate::harvest::TrajectoryRecord =
-            serde_json::from_str(line).map_err(|e| format!("parse {}: {e}", path.display()))?;
-        let dom = if r.domain_id != 0 {
-            r.domain_id
-        } else {
-            u8::from(r.env == "zendo")
-        };
-        meta.push((r.episode_id, r.step, dom));
-        seeds.push(r.seed);
-        out.push(smcts_jepa::neural_train::TrainSample {
-            obs: smcts_jepa::pack_obs_input(&r.obs_features, &r.local_patch),
-            action: r.action,
-            next_obs: smcts_jepa::pack_obs_input(&r.next_obs_features, &r.next_local_patch),
-            reward: r.reward,
-            progress: r.progress,
-            feasible: r.feasible,
-            delta_progress: r.delta_progress,
-            domain_id: dom,
-        });
-    }
-    Ok((out, meta, seeds))
 }
 
 #[cfg(feature = "neural-burn")]
@@ -192,12 +204,34 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
             p.rebalance,
         )?;
     }
-    let (train, train_meta, train_seeds) = load_samples_with_meta(&p.data_dir.join("train.jsonl"))?;
-    let (val, val_meta, _) = load_samples_with_meta(&p.data_dir.join("val.jsonl"))?;
-    let (d_cal, cal_meta, _) = load_samples_with_meta(&p.data_dir.join("d_cal.jsonl"))?;
+    let (train, train_meta, train_seeds, tr_dim) =
+        crate::harvest_bin::load_rich_split_from_dir(&p.data_dir, "train", p.max_train_records)?;
+    let (val, val_meta, _, _) =
+        crate::harvest_bin::load_rich_split_from_dir(&p.data_dir, "val", None)?;
+    let (d_cal, cal_meta, _, _) =
+        crate::harvest_bin::load_rich_split_from_dir(&p.data_dir, "d_cal", None)?;
     let val_doms: Vec<u8> = val_meta.iter().map(|&(_, _, d)| d).collect();
     let cal_doms: Vec<u8> = cal_meta.iter().map(|&(_, _, d)| d).collect();
-    let (ckpt, report) = smcts_jepa::neural_train::train_and_calibrate_seeded(
+    let input_dim = if p.rich_obs || tr_dim == smcts_jepa::RICH_OBS_INPUT_DIM {
+        tr_dim
+    } else {
+        smcts_jepa::OBS_INPUT_DIM
+    };
+    let ext = smcts_jepa::neural_train::Phase1bTrainOpts {
+        input_dim,
+        use_action_rf: p.action_rf,
+        use_film_norm: p.film_norm,
+        use_bce_feas: p.bce_feas,
+        neg_feas_weight: p.neg_feas_weight,
+        lambda_value: p.lambda_value,
+        lambda_policy: p.lambda_policy,
+        lambda_moment: p.lambda_moment,
+        ema_decay: p.ema_decay,
+        cosine_lr: p.cosine_lr,
+        grad_clip_norm: p.grad_clip,
+        rollout_batch: p.rollout_batch,
+    };
+    let (ckpt, report) = smcts_jepa::neural_train::train_and_calibrate_rich(
         &train,
         &train_meta,
         &train_seeds,
@@ -207,6 +241,7 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
         &cal_doms,
         &cfg,
         &opts,
+        &ext,
     )?;
     if let Some(par) = p.ckpt_out.parent()
         && !par.as_os_str().is_empty()

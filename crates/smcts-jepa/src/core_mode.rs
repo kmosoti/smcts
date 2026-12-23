@@ -272,5 +272,6 @@ pub fn build_untrained_checkpoint(arch: NeuralArchConfig, seed: u64) -> JepaChec
         feas_temperature: 1.0,
         denoiser_head: None,
         film_params: None,
+        ext: None,
     }
 }

@@ -7,6 +7,22 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+#[must_use]
+pub fn resolve_spindle_socket(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    for key in ["FABRIC_SPINDLE_SOCKET", "SPINDLE_SOCKET"] {
+        if let Some(v) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(v));
+        }
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|d| PathBuf::from(d).join("spindle/spindle.sock"))
+        .filter(|p| p.exists())
+}
+
 pub(crate) struct ResumedPilotState {
     pub existing: Vec<PilotRecord>,
     pub completed_keys: BTreeSet<ResumeKey>,
