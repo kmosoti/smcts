@@ -1,11 +1,13 @@
 use crate::a2ui::BackjumpArc;
 use crate::a2ui_build::{build_symbolic_strata, emit_step_frame, zendo_env_model};
-use crate::config::{AblationConfig, BUDGET_LADDER, TargetAnchorMode, TaskKind};
+use crate::config::{
+    AblationConfig, BUDGET_LADDER, ControlMode, TargetAnchorMode, TaskKind, ZendoMaskMode,
+};
 use crate::core_loop::{
     find_or_alloc_query_cell, handle_refutation_at_step, is_cell_blocked, parse_rollout_directive,
     record_budget_timeout, sync_cell_lit,
 };
-use crate::features::{zendo_goal_anchor, zendo_snapshot_to_features};
+use crate::features_zendo::{encode_zendo_history, zendo_history_goal_anchor};
 use crate::live_emitter::LiveEmitter;
 use crate::neural_crafter_aux::{make_cegar_policy, make_conformal_schedule};
 use crate::neural_eval::{
@@ -14,15 +16,15 @@ use crate::neural_eval::{
 };
 use crate::schemas::{zendo_action_schemas, zendo_fluent_specs};
 use crate::telemetry::PilotRecord;
-use crate::zendo_policy::select_zendo_step;
+use crate::zendo_policy::{ZendoMove, build_zendo_mask, select_zendo_step};
 use smcts_bridge::CellRegistry;
 use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{CellId, FluentId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation, SmctsCore};
-use smcts_jepa::{DOMAIN_ZENDO, NEURAL_LATENT_DIM, encode_zendo, pack_obs_input};
+use smcts_jepa::{DOMAIN_ZENDO, NEURAL_LATENT_DIM, pack_obs_input};
 use smcts_verifier::{ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 #[allow(clippy::too_many_arguments)]
@@ -45,16 +47,20 @@ pub fn run_neural_zendo(
         .filter(|&b| b <= max_budget)
         .collect();
     let all_rules = ZendoRule::all_rules();
-    let mut env = ZendoEnv::new(ZendoConfig {
-        seed,
-        family,
-        max_steps: 64,
-    });
+    let mut env = ZendoEnv::new(ZendoConfig::hidden_ce(seed, family, 64));
     let mut core = SmctsCore::new(config.core_config(ladder[0]));
     let mut registry = CellRegistry::new();
     let mut witnesses: BTreeMap<CellId, Vec<([f32; 24], bool)>> = BTreeMap::new();
+    let mut refuted_rules: BTreeSet<usize> = BTreeSet::new();
     let sched = make_conformal_schedule(ckpt.effective_linf_quantile(), config, opts.annealed);
     let policy = make_cegar_policy(config);
+    let (eff_anchor, eff_excl, eff_hints) = (
+        opts.eff_use_anchor(config),
+        opts.eff_use_exclusions(config),
+        opts.eff_use_hints(config),
+    );
+    let need_consistent = opts.control_mode == ControlMode::Oracle
+        || opts.zendo_mask == ZendoMaskMode::ClueConsistent;
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), FluentId(0)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
@@ -86,40 +92,54 @@ pub fn run_neural_zendo(
         {
             total_iters += 1;
             let snap = env.snapshot();
-            let consistent = env.consistent_rules();
+            let consistent = if need_consistent {
+                env.consistent_rules()
+            } else {
+                Vec::new()
+            };
             let z_neural = backend.encode_domain(
-                &pack_obs_input(
-                    &encode_zendo(&zendo_snapshot_to_features(&snap, &consistent)),
-                    &[],
-                ),
+                &pack_obs_input(&encode_zendo_history(&snap), &[]),
                 DOMAIN_ZENDO,
                 perf,
             )?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let goal_anchor = match opts.target_anchor {
                 TargetAnchorMode::Subgoal | TargetAnchorMode::Terminal => {
-                    let g_obs = pack_obs_input(&zendo_goal_anchor(&snap, &consistent), &[]);
+                    let g_obs = pack_obs_input(&zendo_history_goal_anchor(&snap), &[]);
                     let g_z = backend.encode_domain(&g_obs, DOMAIN_ZENDO, perf)?;
                     ckpt.project_to_cell(&g_z)
                 }
                 TargetAnchorMode::Current => z_cell,
             };
             let margin = sched.radius_for_budget(rung_budget);
+            let excl_margin = if eff_excl {
+                (margin * 0.12).clamp(0.01, 0.05)
+            } else {
+                0.0
+            };
 
             let t_sym = Instant::now();
-            let Some(rctx) = parse_rollout_directive(
+            let Some(mut rctx) = parse_rollout_directive(
                 &core,
                 &registry,
                 core.poll_directive(),
-                margin,
+                excl_margin,
                 pending_mid_lit,
             )?
             else {
                 break;
             };
-            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, true);
+            if !eff_excl {
+                rctx.exclusions.clear();
+            }
+            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, false);
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
+            let mask_buf =
+                build_zendo_mask(opts.zendo_mask, &refuted_rules, &all_rules, &consistent);
+            let hint_move = eff_hints
+                .then(|| rctx.hint_action.map(ZendoMove::from_action_id))
+                .flatten();
             let cem_seed = seed
                 .wrapping_mul(0x517c_c1b7)
                 .wrapping_add(u64::from(total_iters));
@@ -130,18 +150,19 @@ pub fn run_neural_zendo(
                     domain_id: DOMAIN_ZENDO,
                     z_curr: &z_neural,
                     mu_prior: &mu_prior,
-                    goal_anchor: config.r_plus_clamping().then_some(&goal_anchor),
+                    goal_anchor: eff_anchor.then_some(&goal_anchor),
                     exclusions: &rctx.exclusions,
                     cfg: config,
-                    conformal_r: margin,
+                    conformal_r: excl_margin,
                     annealed: opts.annealed,
                     control_mode: opts.control_mode,
-                    hint_action: rctx.hint_action.map(|a| a.0 as usize),
+                    hint_action: hint_move,
+                    allowed_actions: mask_buf.as_ref().map(|m| m.as_slice()),
                     denoiser_weight: opts.denoiser_weight,
                     disagreement_threshold: opts.disagreement_threshold,
                     potential_shaping: opts.potential_shaping,
                     budget: rung_budget,
-                    horizon: 2,
+                    horizon: 1,
                     seed: cem_seed,
                 },
                 perf,
@@ -150,7 +171,8 @@ pub fn run_neural_zendo(
             ood_events += cem_res.ood_hits;
             pending_mid_lit = None;
 
-            let cell_blocked = is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
+            let cell_blocked =
+                eff_excl && is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
             let (aids, ok_step, solved, viol_step) = select_zendo_step(
                 &mut env,
                 &all_rules,
@@ -160,6 +182,14 @@ pub fn run_neural_zendo(
                 cell_blocked,
                 &mut verifier_calls,
             );
+            if !ok_step
+                && !cell_blocked
+                && !opts.control_mode.allow_oracle_fallback()
+                && let Some(&raw_mv) = cem_res.actions.first()
+                && let ZendoMove::SubmitRule(r_idx) = ZendoMove::from_move_id(raw_mv)
+            {
+                refuted_rules.insert(usize::from(r_idx));
+            }
 
             let st = core.stage();
             let hv = core.register_atom(AtomKind::Fluent(st, FluentId(1)));
@@ -198,7 +228,7 @@ pub fn run_neural_zendo(
                 if matches!(next_dir, Directive::Done(_)) {
                     break;
                 }
-                failed_attempts += 2;
+                failed_attempts += 1;
                 continue;
             }
             if ok_step {
@@ -215,7 +245,7 @@ pub fn run_neural_zendo(
                 });
                 push_cell_witness(&mut witnesses, q_cell.id, z_cell, true);
             } else {
-                failed_attempts += if cell_blocked { 4 } else { 1 };
+                failed_attempts += 1;
                 push_cell_witness(&mut witnesses, q_cell.id, cem_res.best_cell, false);
                 let cell_wits = witnesses.get(&q_cell.id).map_or(&[][..], Vec::as_slice);
                 let (mid, cut) = handle_refutation_at_step(

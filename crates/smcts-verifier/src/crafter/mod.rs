@@ -15,7 +15,9 @@ pub const MAX_ZOMBIES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrafterTask {
+    GatherWood,
     WoodTable,
+    WoodPickaxe,
     StonePickaxe,
     IronPickaxe,
     SurvivalHazard,

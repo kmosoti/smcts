@@ -4,6 +4,7 @@ use crate::neural_eval::NeuralCemResult;
 use smcts_core::types::CellId;
 use smcts_jepa::checkpoint::PROGRESS_SLICE_START;
 use smcts_jepa::embed::l2_distance_sq;
+use smcts_jepa::energy::evaluate_energy_with_goal;
 use smcts_jepa::{
     EnergyConfig, ExclusionBox, LatentVec, NEURAL_LATENT_DIM, evaluate_energy,
     point_in_exclusion_padded,
@@ -41,6 +42,7 @@ pub struct CemScoreTerms<'a> {
     pub den_w: f32,
     pub den_term: f32,
     pub min_feas: f32,
+    pub dis_pen: f32,
 }
 
 #[must_use]
@@ -61,10 +63,12 @@ pub fn score_cem_candidate(t: &CemScoreTerms<'_>) -> f32 {
                 .map_or(0.0, |g| l2_distance_sq(t.z_cell, g).sqrt());
             e_rep + 0.5 * goal_dist
         } else {
-            evaluate_energy(
+            evaluate_energy_with_goal(
                 t.z_cell,
                 t.eff_mu,
                 t.goal_anchor,
+                0.25,
+                0.6,
                 t.exclusions,
                 t.energy_cfg,
             )
@@ -72,20 +76,23 @@ pub fn score_cem_candidate(t: &CemScoreTerms<'_>) -> f32 {
         energy_term - 0.5 * t.step_rew_sum - 2.0 * delta_phi
             + step_cost
             + t.den_w * t.den_term
+            + t.dis_pen
             + feas_pen
     } else {
         let e = if t.control_mode == ControlMode::NoEnergy {
             0.0f32
         } else {
-            evaluate_energy(
+            evaluate_energy_with_goal(
                 t.z_cell,
                 t.eff_mu,
                 t.goal_anchor,
+                0.25,
+                0.6,
                 t.exclusions,
                 t.energy_cfg,
             )
         };
-        e - 0.5 * t.rew_sum + t.den_w * t.den_term + feas_pen
+        e - 0.5 * t.rew_sum + t.den_w * t.den_term + t.dis_pen + feas_pen
     }
 }
 
@@ -143,7 +150,7 @@ pub fn build_neural_latent_model(
 }
 
 pub fn sample_cem_sequences(
-    probs: &[[f32; smcts_jepa::ACTION_DIM]],
+    probs: &[Vec<f32>],
     samples: usize,
     rng: &mut rand_chacha::ChaCha8Rng,
 ) -> Vec<Vec<usize>> {
@@ -154,10 +161,10 @@ pub fn sample_cem_sequences(
         for step_p in probs {
             let u = ((rng.next_u64() >> 40) as f32) / 16_777_216.0;
             let mut acc = 0.0f32;
-            let mut chosen = 0usize;
+            let mut chosen = step_p.iter().rposition(|&p| p > 0.0).unwrap_or(0);
             for (a, &p) in step_p.iter().enumerate() {
                 acc += p;
-                if u <= acc {
+                if p > 0.0 && u <= acc {
                     chosen = a;
                     break;
                 }
@@ -170,19 +177,37 @@ pub fn sample_cem_sequences(
 }
 
 pub fn update_cem_probs(
-    probs: &mut [[f32; smcts_jepa::ACTION_DIM]],
+    probs: &mut [Vec<f32>],
     seqs: &[Vec<usize>],
     scored: &[(f32, usize, LatentVec, bool)],
     elite: usize,
+    allowed_actions: Option<&[bool]>,
 ) {
     for (t, prob_row) in probs.iter_mut().enumerate() {
-        let mut counts = [0.25f32; smcts_jepa::ACTION_DIM];
+        let n_act = prob_row.len();
+        let mut counts = vec![0.0f32; n_act];
+        for (a, slot) in counts.iter_mut().enumerate() {
+            let ok = allowed_actions
+                .and_then(|m| m.get(a).copied())
+                .unwrap_or(true);
+            if ok {
+                *slot = 0.25;
+            }
+        }
         for &(_, idx, _, _) in scored.iter().take(elite) {
-            counts[seqs[idx][t] % smcts_jepa::ACTION_DIM] += 1.0;
+            let a = seqs[idx][t] % n_act;
+            let ok = allowed_actions
+                .and_then(|m| m.get(a).copied())
+                .unwrap_or(true);
+            if ok {
+                counts[a] += 1.0;
+            }
         }
         let sum: f32 = counts.iter().sum();
-        for (slot, &c) in prob_row.iter_mut().zip(counts.iter()) {
-            *slot = c / sum;
+        if sum > 0.0 {
+            for (slot, &c) in prob_row.iter_mut().zip(counts.iter()) {
+                *slot = c / sum;
+            }
         }
     }
 }

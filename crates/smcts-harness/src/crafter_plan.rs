@@ -47,11 +47,21 @@ pub fn is_concrete_violation(violations: &[SegmentViolation]) -> bool {
 #[must_use]
 pub fn next_subgoal(snap: &CrafterSnapshot) -> CrafterSubgoal {
     match snap.task {
+        CrafterTask::GatherWood => CrafterSubgoal::GatherWood(2),
         CrafterTask::WoodTable => {
             if snap.inventory.wood < 2 && snap.tables_placed == 0 {
                 CrafterSubgoal::GatherWood(2)
             } else {
                 CrafterSubgoal::PlaceTable
+            }
+        }
+        CrafterTask::WoodPickaxe => {
+            if snap.tables_placed == 0 && snap.inventory.wood < 3 {
+                CrafterSubgoal::GatherWood(3)
+            } else if snap.tables_placed == 0 {
+                CrafterSubgoal::PlaceTable
+            } else {
+                CrafterSubgoal::CraftWoodPickaxe
             }
         }
         CrafterTask::StonePickaxe => {

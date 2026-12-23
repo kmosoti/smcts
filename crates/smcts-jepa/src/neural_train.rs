@@ -2,17 +2,18 @@ use crate::checkpoint::{
     ACTION_DIM, JepaCheckpoint, NEURAL_LATENT_DIM, NeuralArchConfig, OBS_INPUT_DIM,
     fit_pca_projector, sigreg_diagnostics_from_latents,
 };
-use crate::core_mode::CoreMode;
+use crate::core_mode::{CoreMode, DOMAIN_ZENDO};
 use crate::neural_burn::{
-    NeuralJepaModel, domain_onehot_tensor, radial_chi_sq_tail_loss, random_unit_directions,
-    select_device, sigreg_epps_pulley_loss,
+    NeuralJepaModel, domain_onehot_tensor, per_domain_manifold_loss, random_unit_directions,
+    select_device,
 };
 pub use crate::neural_train_types::{
     NeuralTrainConfig, NeuralTrainReport, Phase1aTrainOpts, TrainSample,
 };
 use crate::train_rollout::{
-    CalibContext, build_batch, build_rollout_sequences, calibrate_d_cal, compute_rollout_loss,
-    encode_all_latents, eval_validation_full, filter_samples_by_domain,
+    CalibContext, RolloutWindowSampler, build_batch, build_rollout_sequences, calibrate_d_cal,
+    compute_rollout_loss, encode_all_latents, eval_validation_full, filter_samples_by_domain,
+    fisher_yates_shuffle,
 };
 use crate::world_model::splitmix64;
 use burn::optim::{AdamWConfig, GradientsParams};
@@ -49,10 +50,36 @@ pub fn train_and_calibrate_phase1a(
     cfg: &NeuralTrainConfig,
     opts: &Phase1aTrainOpts,
 ) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
+    let empty_seeds = vec![0u64; train.len()];
+    train_and_calibrate_seeded(
+        train,
+        train_meta,
+        &empty_seeds,
+        val,
+        val_domains,
+        d_cal,
+        cal_domains,
+        cfg,
+        opts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn train_and_calibrate_seeded(
+    train: &[TrainSample],
+    train_meta: &[(u64, u16, u8)],
+    train_seeds: &[u64],
+    val: &[TrainSample],
+    val_domains: &[u8],
+    d_cal: &[TrainSample],
+    cal_domains: &[u8],
+    cfg: &NeuralTrainConfig,
+    opts: &Phase1aTrainOpts,
+) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
     let raw_train_doms: Vec<u8> = if train_meta.len() == train.len() {
         train_meta.iter().map(|&(_, _, d)| d).collect()
     } else {
-        vec![0u8; train.len()]
+        train.iter().map(|s| s.domain_id).collect()
     };
     let (train_f, train_domains, train_kept) =
         filter_samples_by_domain(train, &raw_train_doms, opts.domain_filter);
@@ -61,12 +88,18 @@ pub fn train_and_calibrate_phase1a(
     } else {
         Vec::new()
     };
+    let train_seeds_f: Vec<u64> = if train_seeds.len() == train.len() {
+        train_kept.iter().map(|&i| train_seeds[i]).collect()
+    } else {
+        vec![0u64; train_f.len()]
+    };
     let (val_f, val_domains_f, _) = filter_samples_by_domain(val, val_domains, opts.domain_filter);
     let (d_cal_f, cal_domains_f, _) =
         filter_samples_by_domain(d_cal, cal_domains, opts.domain_filter);
-    let (train, train_meta, val, val_domains, d_cal, cal_domains) = (
+    let (train, train_meta, train_seeds, val, val_domains, d_cal, cal_domains) = (
         train_f.as_slice(),
         train_meta_f.as_slice(),
+        train_seeds_f.as_slice(),
         val_f.as_slice(),
         val_domains_f.as_slice(),
         d_cal_f.as_slice(),
@@ -93,37 +126,80 @@ pub fn train_and_calibrate_phase1a(
 
     let use_film = opts.core_mode == CoreMode::Modulated;
     let seqs = build_rollout_sequences(train_meta, opts.rollout_horizon);
-    let mut order: Vec<usize> = (0..train.len()).collect();
     let mut rng_state = splitmix64(cfg.seed);
+    let mut roll_sampler = RolloutWindowSampler::new(seqs.len(), &mut rng_state);
+
+    let mut c_order: Vec<usize> = train_domains
+        .iter()
+        .enumerate()
+        .filter(|&(_, &d)| d != DOMAIN_ZENDO)
+        .map(|(i, _)| i)
+        .collect();
+    let mut z_order: Vec<usize> = train_domains
+        .iter()
+        .enumerate()
+        .filter(|&(_, &d)| d == DOMAIN_ZENDO)
+        .map(|(i, _)| i)
+        .collect();
+    let balanced = !c_order.is_empty() && !z_order.is_empty();
+    let mut all_order: Vec<usize> = (0..train.len()).collect();
+    let mut c_cur = 0usize;
+    let mut z_cur = 0usize;
+    fisher_yates_shuffle(&mut c_order, &mut rng_state);
+    fisher_yates_shuffle(&mut z_order, &mut rng_state);
+
     let bs = cfg.batch_size.max(8).min(train.len());
     let mut initial_loss = f32::NAN;
     let mut final_loss = f32::NAN;
+    let steps_per_epoch = (train.len().div_ceil(bs)).max(1);
 
     for epoch in 0..cfg.epochs.max(1) {
-        for i in (1..order.len()).rev() {
-            rng_state = splitmix64(rng_state);
-            let j = (rng_state as usize) % (i + 1);
-            order.swap(i, j);
+        if !balanced {
+            fisher_yates_shuffle(&mut all_order, &mut rng_state);
         }
         let dirs = random_unit_directions(32, cfg.seed.wrapping_add(epoch as u64), &device);
         let mut epoch_loss_sum = 0.0f64;
         let mut steps = 0usize;
         let mut pos = 0usize;
-        while pos < order.len() {
-            let end = (pos + bs).min(order.len());
-            let sl = &order[pos..end];
+        while steps < steps_per_epoch && (balanced || pos < all_order.len()) {
+            let sl: Vec<usize> = if balanced {
+                let half_c = bs / 2;
+                let half_z = bs - half_c;
+                let mut v = Vec::with_capacity(bs);
+                for _ in 0..half_c {
+                    if c_cur >= c_order.len() {
+                        fisher_yates_shuffle(&mut c_order, &mut rng_state);
+                        c_cur = 0;
+                    }
+                    v.push(c_order[c_cur]);
+                    c_cur += 1;
+                }
+                for _ in 0..half_z {
+                    if z_cur >= z_order.len() {
+                        fisher_yates_shuffle(&mut z_order, &mut rng_state);
+                        z_cur = 0;
+                    }
+                    v.push(z_order[z_cur]);
+                    z_cur += 1;
+                }
+                v
+            } else {
+                let end = (pos + bs).min(all_order.len());
+                let slice = all_order[pos..end].to_vec();
+                pos = end;
+                slice
+            };
+            let batch_doms: Vec<u8> = sl.iter().map(|&i| train_domains[i]).collect();
             let batch = build_batch(
                 train,
-                sl,
+                &train_domains,
+                &sl,
                 &device,
                 opts.input_noise_std,
                 opts.progress_boost,
                 &mut rng_state,
             );
-            let doh = use_film.then(|| {
-                let ds: Vec<u8> = sl.iter().map(|&i| train_domains[i]).collect();
-                domain_onehot_tensor(&ds, &device)
-            });
+            let doh = use_film.then(|| domain_onehot_tensor(&batch_doms, &device));
             let z_curr = model.encode_mod(batch.obs, doh.as_ref());
             let z_target = model.encode_mod(batch.next_obs, doh.as_ref()).detach();
             let (z_pred, rf) = model.predict_mod(z_curr.clone(), batch.act, doh.as_ref());
@@ -137,9 +213,17 @@ pub fn train_and_calibrate_phase1a(
                 .mean();
             let den_target = diff.clone().powf_scalar(2.0).sum_dim(1).sqrt().detach();
             let trans_mse = (diff.powf_scalar(2.0).mean_dim(1) * batch.weights).mean();
+            let manifold = per_domain_manifold_loss(
+                z_curr,
+                &batch_doms,
+                &dirs,
+                NEURAL_LATENT_DIM,
+                cfg.lambda_sigreg,
+                opts.lambda_radial_tail,
+                &device,
+            );
             let mut total = trans_mse
-                + sigreg_epps_pulley_loss(z_curr.clone(), &dirs) * cfg.lambda_sigreg
-                + radial_chi_sq_tail_loss(z_curr, NEURAL_LATENT_DIM) * opts.lambda_radial_tail
+                + manifold
                 + (NeuralJepaModel::progression_readout(&z_pred) - batch.prog)
                     .powf_scalar(2.0)
                     .mean()
@@ -149,15 +233,16 @@ pub fn train_and_calibrate_phase1a(
                     .powf_scalar(2.0)
                     .mean()
                     * opts.lambda_denoiser;
+            let picked_wins = roll_sampler.draw(32, &seqs, train_meta, train_seeds, &mut rng_state);
             if let Some(rl) = compute_rollout_loss(
                 &model,
                 train,
                 &train_domains,
                 &seqs,
+                &picked_wins,
                 opts.rollout_horizon,
                 use_film,
                 opts.input_noise_std,
-                epoch * 7 + steps,
                 &device,
                 &mut rng_state,
             ) {
@@ -174,11 +259,11 @@ pub fn train_and_calibrate_phase1a(
             steps += 1;
             let grads = GradientsParams::from_grads(total.backward(), &model);
             model = optim.step(cfg.lr, model, grads);
-            pos = end;
         }
         final_loss = (epoch_loss_sum / steps.max(1) as f64) as f32;
     }
 
+    let (rw_tot, rw_used, rw_cov, rw_eps, rw_maps) = roll_sampler.coverage_stats();
     let (val_pred_mse, val_sigreg) =
         eval_validation_full(&model, val, val_domains, use_film, bs, cfg.seed, &device);
     let train_latents = encode_all_latents(&model, train, &train_domains, use_film, bs, &device)?;
@@ -206,7 +291,7 @@ pub fn train_and_calibrate_phase1a(
             use_film,
             batch_size: bs,
             device: &device,
-            horizon: opts.rollout_horizon.max(5),
+            horizon: 1,
         },
     )?;
     let mut ckpt = prelim;
@@ -235,6 +320,14 @@ pub fn train_and_calibrate_phase1a(
         core_mode: opts.core_mode.as_str().to_string(),
         progress_boost: opts.progress_boost,
         domain_filter: opts.domain_filter.as_str().to_string(),
+        rollout_windows_total: rw_tot,
+        rollout_windows_used: rw_used,
+        rollout_window_coverage: rw_cov,
+        rollout_episodes_used: rw_eps,
+        rollout_maps_used: rw_maps,
+        crafter_cal_norm_mse: cal.crafter_norm_mse,
+        crafter_cal_within_action_auroc: cal.crafter_within_action_auroc,
+        zendo_cal_norm_mse: cal.zendo_norm_mse,
         wall_ms: t0.elapsed().as_millis() as u64,
     };
     Ok((ckpt, report))

@@ -335,7 +335,8 @@ pub fn has_required_reachability(
     let (c, _, _) = bfs_reachable_counts(grid, w, h, px, py);
     let base_ok = c.grass >= 4 && c.water >= 1;
     match task {
-        CrafterTask::WoodTable => base_ok && c.tree >= 2,
+        CrafterTask::GatherWood | CrafterTask::WoodTable => base_ok && c.tree >= 2,
+        CrafterTask::WoodPickaxe => base_ok && c.tree >= 3,
         CrafterTask::StonePickaxe => base_ok && c.tree >= 4 && c.stone >= 1,
         CrafterTask::IronPickaxe => {
             base_ok && c.tree >= 5 && c.stone >= 5 && c.coal >= 1 && c.iron >= 1

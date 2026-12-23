@@ -1,58 +1,12 @@
 use crate::config::{EPSILON_LEVELS, EnvKind, TaskKind};
+pub use crate::report_types::{BootstrapCi, HypothesisEvaluation, HypothesisStatus, PilotReport};
+use crate::report_types::{CORE_SPECS, PHASE1A_SPECS};
 use crate::stats::{aggregate_seed_clusters, apply_holm_bonferroni, cluster_bootstrap_with_p};
 pub use crate::stats::{load_records_from_dir, paired_bootstrap_ci, write_report_json};
 use crate::telemetry::PilotRecord;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_N_BOOT: usize = 2000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HypothesisStatus {
-    Supported,
-    Falsified,
-    Inconclusive,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct BootstrapCi {
-    pub n_pairs: usize,
-    pub mean: f64,
-    pub ci_low: f64,
-    pub ci_high: f64,
-    pub status: HypothesisStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HypothesisEvaluation {
-    pub hypothesis: String,
-    pub comparison: String,
-    pub epsilon: f64,
-    pub primary_metric: String,
-    pub status: HypothesisStatus,
-    pub primary_ci: BootstrapCi,
-    pub delta_solve: Option<BootstrapCi>,
-    pub delta_eval_saved: Option<BootstrapCi>,
-    pub delta_ood_saved: Option<BootstrapCi>,
-    pub delta_symbolic_cpu_ns: Option<BootstrapCi>,
-    pub solve_rate: Option<f64>,
-    #[serde(default)]
-    pub n_clusters: usize,
-    #[serde(default)]
-    pub p_raw: f64,
-    #[serde(default)]
-    pub p_holm: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alias_of: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PilotReport {
-    pub total_records: usize,
-    pub n_boot: usize,
-    pub evaluations: Vec<HypothesisEvaluation>,
-}
 
 type PairKey = (String, String, u32, u64);
 
@@ -68,12 +22,16 @@ fn collect_pairs<'a>(
     treatment: &str,
     baseline: &str,
     long_horizon_only: bool,
+    target_budget: u32,
+    env_filter: Option<&str>,
 ) -> Vec<(&'a PilotRecord, &'a PilotRecord)> {
     let mut treat_map: BTreeMap<PairKey, &'a PilotRecord> = BTreeMap::new();
     let mut base_map: BTreeMap<PairKey, &'a PilotRecord> = BTreeMap::new();
     for rec in records {
-        if (rec.epsilon - eps).abs() > 1e-9
+        if rec.budget != target_budget
+            || (rec.epsilon - eps).abs() > 1e-9
             || (long_horizon_only && !is_long_horizon(&rec.env, &rec.task))
+            || env_filter.is_some_and(|e| rec.env != e)
         {
             continue;
         }
@@ -139,23 +97,39 @@ fn eval_h0(records: &[PilotRecord]) -> HypothesisEvaluation {
         p_raw: p,
         p_holm: p,
         alias_of: None,
+        env: None,
+        wins: solved,
+        losses: total.saturating_sub(solved),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_pair(
     hypothesis: &str,
     treatment: &str,
     baseline: &str,
     eps: f64,
     records: &[PilotRecord],
+    target_budget: u32,
+    env_filter: Option<&str>,
     n_boot: usize,
     seed: u64,
 ) -> HypothesisEvaluation {
-    let pairs = collect_pairs(records, eps, treatment, baseline, hypothesis == "H1");
+    let pairs = collect_pairs(
+        records,
+        eps,
+        treatment,
+        baseline,
+        hypothesis == "H1",
+        target_budget,
+        env_filter,
+    );
     let raw_n = pairs.len();
     let cs_solve = aggregate_seed_clusters(&pairs, |t, b| {
         f64::from(u8::from(t.solved)) - f64::from(u8::from(b.solved))
     });
+    let wins = cs_solve.iter().filter(|&&d| d > 1e-12).count();
+    let losses = cs_solve.iter().filter(|&&d| d < -1e-12).count();
     let cs_eval = aggregate_seed_clusters(&pairs, |t, b| {
         (b.predictor_step_evals as f64) - (t.predictor_step_evals as f64)
     });
@@ -216,56 +190,91 @@ fn eval_pair(
         p_raw,
         p_holm: p_raw,
         alias_of,
+        env: env_filter.map(str::to_string),
+        wins,
+        losses,
     }
 }
 
 #[must_use]
 pub fn generate_report(records: &[PilotRecord], n_boot: usize, seed: u64) -> PilotReport {
     let mut evaluations = vec![eval_h0(records)];
-    let specs = [
-        ("H1", "B1", "B0"),
-        ("H1", "A3", "B0"),
-        ("H2", "A3", "A1"),
-        ("H2", "A3", "A2"),
-        ("H3", "C2", "C1"),
-        ("H4", "D2", "D1"),
-    ];
+    let target_budget = if records.iter().any(|r| r.budget == 256) {
+        256
+    } else {
+        records.iter().map(|r| r.budget).max().unwrap_or(256)
+    };
     for (eps_idx, eps_lvl) in EPSILON_LEVELS.iter().enumerate() {
         let eps = eps_lvl.as_f64();
-        for (pair_idx, &(hyp, tr, bl)) in specs.iter().enumerate() {
+        for (pair_idx, &(hyp, tr, bl)) in CORE_SPECS.iter().enumerate() {
             let s = seed
                 ^ ((eps_idx as u64).wrapping_mul(0x9e37_79b9))
                 ^ ((pair_idx as u64).wrapping_mul(0xbf58_476d));
-            evaluations.push(eval_pair(hyp, tr, bl, eps, records, n_boot, s));
+            evaluations.push(eval_pair(
+                hyp,
+                tr,
+                bl,
+                eps,
+                records,
+                target_budget,
+                None,
+                n_boot,
+                s,
+            ));
         }
     }
     let present: BTreeSet<&str> = records.iter().map(|r| r.config.as_str()).collect();
-    let phase1a_specs = [
-        ("H4-pareto", "D2_ANNEALED", "D1"),
-        ("H4-pareto", "D2_ANNEALED", "D2"),
-        ("N1", "A3", "RANDOM"),
-        ("N1", "A3", "UNTRAINED"),
-        ("N1", "A3", "NO_ENERGY"),
-        ("N1", "A3", "ORACLE"),
-        ("N1", "D2_ANNEALED", "RANDOM"),
-        ("N1", "D2_ANNEALED", "ORACLE"),
-        ("N2", "DENOISER_NO_ENERGY", "NO_ENERGY"),
-        ("N3", "POTENTIAL_DENOISER", "NO_ENERGY"),
-    ];
-    for (idx, &(hyp, tr, bl)) in phase1a_specs.iter().enumerate() {
+    for (idx, &(hyp, tr, bl)) in PHASE1A_SPECS.iter().enumerate() {
         if present.contains(tr) && present.contains(bl) {
             let s = seed ^ 0xA1A0_0000 ^ ((idx as u64).wrapping_mul(0x94d0_49bb));
-            evaluations.push(eval_pair(hyp, tr, bl, 0.0, records, n_boot, s));
+            evaluations.push(eval_pair(
+                hyp,
+                tr,
+                bl,
+                0.0,
+                records,
+                target_budget,
+                None,
+                n_boot,
+                s,
+            ));
+            for env_name in ["crafter", "zendo"] {
+                let ev = eval_pair(
+                    hyp,
+                    tr,
+                    bl,
+                    0.0,
+                    records,
+                    target_budget,
+                    Some(env_name),
+                    n_boot,
+                    s ^ if env_name == "crafter" { 0xC1 } else { 0xD2 },
+                );
+                if ev.n_clusters > 0 {
+                    evaluations.push(ev);
+                }
+            }
         }
     }
-    let raw_ps: Vec<f64> = evaluations.iter().skip(1).map(|e| e.p_raw).collect();
+    // Apply Holm-Bonferroni strictly across active (n_clusters > 0) non-H0 evaluations.
+    let active_idx: Vec<usize> = evaluations
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, e)| e.n_clusters > 0)
+        .map(|(i, _)| i)
+        .collect();
+    let raw_ps: Vec<f64> = active_idx.iter().map(|&i| evaluations[i].p_raw).collect();
     let adj_ps = apply_holm_bonferroni(&raw_ps);
-    for (ev, adj) in evaluations.iter_mut().skip(1).zip(adj_ps) {
+    for ev in evaluations.iter_mut().skip(1) {
+        if ev.n_clusters == 0 {
+            ev.p_holm = 1.0;
+        }
+    }
+    for (idx, adj) in active_idx.into_iter().zip(adj_ps) {
+        let ev = &mut evaluations[idx];
         ev.p_holm = adj;
-        if matches!(ev.hypothesis.as_str(), "N1" | "N2" | "N3")
-            && ev.status == HypothesisStatus::Supported
-            && adj >= 0.05
-        {
+        if ev.status == HypothesisStatus::Supported && adj >= 0.05 {
             ev.status = HypothesisStatus::Inconclusive;
         }
     }

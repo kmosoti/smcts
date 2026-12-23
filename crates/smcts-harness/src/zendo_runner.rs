@@ -61,6 +61,7 @@ pub fn run_zendo_ladder_live(
         seed,
         family,
         max_steps: 64,
+        hide_counterexamples: false,
     });
     let mut core = SmctsCore::new(config.core_config(ladder[0]));
     let mut registry = CellRegistry::new();

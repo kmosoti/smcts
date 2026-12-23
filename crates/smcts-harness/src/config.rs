@@ -1,3 +1,4 @@
+pub use crate::config_modes::{ControlMode, TargetAnchorMode, ZendoMaskMode};
 use serde::{Deserialize, Serialize};
 use smcts_core::{BacktrackMode, CoreConfig, RMinusMode};
 use smcts_jepa::{EnergyConfig, EpsilonLevel};
@@ -187,6 +188,22 @@ impl TaskKind {
     #[must_use]
     pub fn all_tasks() -> Vec<Self> {
         vec![
+            Self::Crafter(CrafterTask::GatherWood),
+            Self::Crafter(CrafterTask::WoodTable),
+            Self::Crafter(CrafterTask::WoodPickaxe),
+            Self::Crafter(CrafterTask::StonePickaxe),
+            Self::Crafter(CrafterTask::IronPickaxe),
+            Self::Crafter(CrafterTask::SurvivalHazard),
+            Self::Zendo(ZendoRuleFamily::SingleFeature),
+            Self::Zendo(ZendoRuleFamily::Conjunctive),
+            Self::Zendo(ZendoRuleFamily::RelationalCount),
+            Self::Zendo(ZendoRuleFamily::ParityAndColor),
+        ]
+    }
+
+    #[must_use]
+    pub fn phase0_tasks() -> Vec<Self> {
+        vec![
             Self::Crafter(CrafterTask::WoodTable),
             Self::Crafter(CrafterTask::StonePickaxe),
             Self::Crafter(CrafterTask::IronPickaxe),
@@ -219,7 +236,9 @@ impl TaskKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Crafter(CrafterTask::GatherWood) => "GatherWood",
             Self::Crafter(CrafterTask::WoodTable) => "WoodTable",
+            Self::Crafter(CrafterTask::WoodPickaxe) => "WoodPickaxe",
             Self::Crafter(CrafterTask::StonePickaxe) => "StonePickaxe",
             Self::Crafter(CrafterTask::IronPickaxe) => "IronPickaxe",
             Self::Crafter(CrafterTask::SurvivalHazard) => "SurvivalHazard",
@@ -234,7 +253,9 @@ impl TaskKind {
     pub fn parse(env: EnvKind, s: &str) -> Option<Self> {
         let norm = s.trim().to_ascii_lowercase().replace(['_', '-'], "");
         match (env, norm.as_str()) {
+            (EnvKind::Crafter, "gatherwood") => Some(Self::Crafter(CrafterTask::GatherWood)),
             (EnvKind::Crafter, "woodtable") => Some(Self::Crafter(CrafterTask::WoodTable)),
+            (EnvKind::Crafter, "woodpickaxe") => Some(Self::Crafter(CrafterTask::WoodPickaxe)),
             (EnvKind::Crafter, "stonepickaxe") => Some(Self::Crafter(CrafterTask::StonePickaxe)),
             (EnvKind::Crafter, "ironpickaxe") => Some(Self::Crafter(CrafterTask::IronPickaxe)),
             (EnvKind::Crafter, "survivalhazard") => {
@@ -282,54 +303,4 @@ pub struct RunSpec {
     pub epsilon: EpsilonLevel,
     pub budget: u32,
     pub seed: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlMode {
-    #[default]
-    Neural,
-    Random,
-    Untrained,
-    NoEnergy,
-    Oracle,
-}
-
-impl ControlMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Neural => "neural",
-            Self::Random => "RANDOM",
-            Self::Untrained => "UNTRAINED",
-            Self::NoEnergy => "NO_ENERGY",
-            Self::Oracle => "ORACLE",
-        }
-    }
-
-    #[must_use]
-    pub const fn allow_oracle_fallback(self) -> bool {
-        matches!(self, Self::Oracle)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TargetAnchorMode {
-    #[default]
-    Subgoal,
-    Terminal,
-    Current,
-}
-
-impl TargetAnchorMode {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "subgoal" | "target" => Some(Self::Subgoal),
-            "terminal" | "goal" => Some(Self::Terminal),
-            "current" | "self" => Some(Self::Current),
-            _ => None,
-        }
-    }
 }

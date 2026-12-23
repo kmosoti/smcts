@@ -100,8 +100,11 @@ pub fn find_or_alloc_query_cell(
     let id = registry.allocate_id();
     let (lo, hi) = if allow_unit_root && registry.allocated_count() <= 1 {
         ([0.0; 24], [1.0; 24])
-    } else {
+    } else if allow_unit_root {
         point_box_around(z, 0.25)
+    } else {
+        // Tight local exclusion cell for neural mode (< 5% median state coverage).
+        point_box_around(z, 0.04)
     };
     let cell = HyperCell {
         id,

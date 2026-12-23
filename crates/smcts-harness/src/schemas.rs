@@ -59,7 +59,9 @@ pub const fn subgoal_fluent_id(sg: CrafterSubgoal) -> FluentId {
 #[must_use]
 pub fn task_goal_fluent(task: CrafterTask) -> FluentId {
     match task {
+        CrafterTask::GatherWood => FluentId(0),
         CrafterTask::WoodTable => FluentId(1),
+        CrafterTask::WoodPickaxe => FluentId(2),
         CrafterTask::StonePickaxe => FluentId(5),
         CrafterTask::IronPickaxe => FluentId(8),
         CrafterTask::SurvivalHazard => FluentId(10),

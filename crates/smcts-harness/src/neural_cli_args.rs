@@ -1,4 +1,5 @@
-use crate::config::TargetAnchorMode;
+use crate::config::{TargetAnchorMode, TaskKind};
+use crate::neural_schedule::{parse_arms_csv, parse_tasks_csv};
 use smcts_jepa::CoreMode;
 use std::path::PathBuf;
 
@@ -19,6 +20,8 @@ pub struct NeuralPilotArgs {
     pub core_mode: CoreMode,
     pub cem_horizon: usize,
     pub potential_shaping: bool,
+    pub tasks: Vec<TaskKind>,
+    pub arms: Vec<String>,
 }
 
 pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, String> {
@@ -39,6 +42,8 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
         core_mode: CoreMode::Isolated,
         cem_horizon: 0,
         potential_shaping: false,
+        tasks: Vec::new(),
+        arms: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -94,6 +99,8 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
                 parsed.cem_horizon = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
             }
             "--potential-shaping" => parsed.potential_shaping = true,
+            "--tasks" => parsed.tasks = parse_tasks_csv(&next_v(&mut i)?)?,
+            "--arms" => parsed.arms = parse_arms_csv(&next_v(&mut i)?)?,
             other => return Err(format!("unknown flag for neural-pilot: {other}")),
         }
         i += 1;

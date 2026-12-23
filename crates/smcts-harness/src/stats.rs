@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub type SeedClusterKey = (String, String, u64);
+pub type SeedClusterKey = (String, u64);
 
-/// Aggregates paired records across budget rungs into one mean delta per independent `(env, task, seed)`.
+/// Aggregates paired records into one mean delta per independent `(env, seed)` map cluster.
 #[must_use]
 pub fn aggregate_seed_clusters(
     pairs: &[(&PilotRecord, &PilotRecord)],
@@ -17,7 +17,7 @@ pub fn aggregate_seed_clusters(
 ) -> Vec<f64> {
     let mut clusters: BTreeMap<SeedClusterKey, (f64, usize)> = BTreeMap::new();
     for &(t, b) in pairs {
-        let key = (t.env.clone(), t.task.clone(), t.seed);
+        let key = (t.env.clone(), t.seed);
         let entry = clusters.entry(key).or_insert((0.0, 0));
         entry.0 += metric(t, b);
         entry.1 += 1;

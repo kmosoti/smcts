@@ -1,4 +1,4 @@
-use crate::config::{ControlMode, TargetAnchorMode};
+use crate::config::{ControlMode, TargetAnchorMode, ZendoMaskMode};
 use smcts_jepa::{JepaCheckpoint, NEURAL_LATENT_DIM, NeuralStepOutput, OBS_INPUT_DIM};
 use std::time::Instant;
 
@@ -20,6 +20,10 @@ pub struct NeuralRunOptions {
     pub cem_horizon: usize,
     pub potential_shaping: bool,
     pub label_override: Option<&'static str>,
+    pub use_anchor: Option<bool>,
+    pub use_exclusions: Option<bool>,
+    pub use_hints: Option<bool>,
+    pub zendo_mask: ZendoMaskMode,
 }
 
 impl Default for NeuralRunOptions {
@@ -33,6 +37,10 @@ impl Default for NeuralRunOptions {
             cem_horizon: 0,
             potential_shaping: false,
             label_override: None,
+            use_anchor: None,
+            use_exclusions: None,
+            use_hints: None,
+            zendo_mask: ZendoMaskMode::None,
         }
     }
 }
@@ -46,6 +54,30 @@ impl NeuralRunOptions {
             "D2_ANNEALED"
         } else {
             base.as_str()
+        }
+    }
+
+    #[must_use]
+    pub const fn eff_use_anchor(self, base: crate::config::AblationConfig) -> bool {
+        match self.use_anchor {
+            Some(v) => v,
+            None => base.r_plus_clamping(),
+        }
+    }
+
+    #[must_use]
+    pub const fn eff_use_exclusions(self, base: crate::config::AblationConfig) -> bool {
+        match self.use_exclusions {
+            Some(v) => v,
+            None => base.r_plus_clamping(),
+        }
+    }
+
+    #[must_use]
+    pub const fn eff_use_hints(self, base: crate::config::AblationConfig) -> bool {
+        match self.use_hints {
+            Some(v) => v,
+            None => base.phase_saving(),
         }
     }
 }

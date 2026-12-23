@@ -189,7 +189,7 @@ pub fn run_pilot_with_options(
         None => None,
     };
     let total_runs =
-        TaskKind::all_tasks().len() * AblationConfig::ALL.len() * EPSILON_LEVELS.len() * seeds;
+        TaskKind::phase0_tasks().len() * AblationConfig::ALL.len() * EPSILON_LEVELS.len() * seeds;
     if let Some(em) = emitter.as_mut() {
         em.set_pilot_overlay(Some(PilotStreamModel {
             completed_runs: state.completed,
@@ -228,7 +228,7 @@ pub fn run_pilot_with_options(
         );
     }
 
-    for task in TaskKind::all_tasks() {
+    for task in TaskKind::phase0_tasks() {
         for config in AblationConfig::ALL {
             for epsilon in EPSILON_LEVELS {
                 for seed in 0..(seeds as u64) {

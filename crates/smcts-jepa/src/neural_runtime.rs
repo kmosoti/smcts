@@ -84,7 +84,8 @@ impl NeuralBurnRuntime {
         }
         let mut a_flat = vec![0.0f32; b * ACTION_DIM];
         for (row, &act) in actions.iter().enumerate().take(b) {
-            a_flat[row * ACTION_DIM + (act % ACTION_DIM)] = 1.0;
+            let av = crate::action_codec::encode_action_vec(domain_id, act);
+            a_flat[row * ACTION_DIM..(row + 1) * ACTION_DIM].copy_from_slice(&av);
         }
         let z_t = Tensor::<2>::from_data(
             TensorData::new(z_flat, [b, NEURAL_LATENT_DIM]),
