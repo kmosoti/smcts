@@ -1,6 +1,6 @@
 # Phase 1-A Multidimensional Synthesis and Phase 1-B Blueprint
 
-This document synthesizes the completed Phase 1-A unconfounded verification, training, weight-autopsy, and `g15-01` edge evaluation campaign (`EXP-2026-12-22-006` through `EXP-2026-12-22-010`, code at `7377c439134e`, base `ab683b88`). All measurements below come directly from the immutable artifacts published on Hugging Face Hub (`phase1a-trajectories` at `124a89ff`, `phase1a` checkpoints at `3d781aef`, and `phase1a-evals` at `91a0fd05`; `32/32` ledger outputs verified remotely with `0` mismatches and `68` recursive files in `phase1a-evals`).
+This document synthesizes the completed Phase 1-A unconfounded verification, training, weight-autopsy, and `g15-01` edge evaluation campaign (`EXP-2026-12-22-006` through `EXP-2026-12-22-010`, code at `7377c439134e` (rebased onto `develop` as `76a716b51156` in PR #38), base `ab683b88`). All measurements below come directly from the immutable artifacts published on Hugging Face Hub (`phase1a-trajectories` at `124a89ff`, `phase1a` checkpoints at `3d781aef`, and `phase1a-evals` at `91a0fd05`; `32/32` ledger outputs verified remotely with `0` mismatches and `68` recursive files in `phase1a-evals`).
 
 ## Key Findings
 
