@@ -1,5 +1,5 @@
 use smcts_harness::TaskKind;
-use smcts_harness::config::{AblationConfig, ControlMode, TargetAnchorMode};
+use smcts_harness::config::{AblationConfig, ControlMode, TargetAnchorMode, ZendoMaskMode};
 use smcts_harness::neural_eval::{
     NeuralBackend, NeuralCemPlanInput, NeuralCemResult, NeuralPerfCounters, NeuralRunOptions,
     neural_cem_plan, run_neural_episode,
@@ -200,23 +200,30 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
     let mut perf = NeuralPerfCounters::default();
     let sub = NeuralRunOptions {
         target_anchor: TargetAnchorMode::Subgoal,
+        zendo_mask: ZendoMaskMode::RefutedOnly,
         ..NeuralRunOptions::default()
     };
     let cur = NeuralRunOptions {
         target_anchor: TargetAnchorMode::Current,
+        zendo_mask: ZendoMaskMode::RefutedOnly,
         ..NeuralRunOptions::default()
     };
     for task in [
         TaskKind::Crafter(CrafterTask::WoodTable),
         TaskKind::Zendo(ZendoRuleFamily::SingleFeature),
     ] {
+        let b_max = if matches!(task, TaskKind::Zendo(_)) {
+            256
+        } else {
+            64
+        };
         let s = run_neural_episode(
             &backend,
             &[],
             task,
             AblationConfig::B0,
             sub,
-            64,
+            b_max,
             3,
             &mut perf,
             None,
@@ -228,26 +235,28 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
             task,
             AblationConfig::B0,
             cur,
-            64,
+            b_max,
             3,
             &mut perf,
             None,
         )
         .expect("b0 cur");
+        let sl = s.last().expect("rec");
+        let cl = c.last().expect("rec");
         assert_eq!(
             (
-                s[0].solved,
-                s[0].steps,
-                s[0].verifier_calls,
-                s[0].ood_events,
-                s[0].cegar_splits
+                sl.solved,
+                sl.steps,
+                sl.verifier_calls,
+                sl.ood_events,
+                sl.cegar_splits
             ),
             (
-                c[0].solved,
-                c[0].steps,
-                c[0].verifier_calls,
-                c[0].ood_events,
-                c[0].cegar_splits
+                cl.solved,
+                cl.steps,
+                cl.verifier_calls,
+                cl.ood_events,
+                cl.cegar_splits
             ),
         );
     }
@@ -255,6 +264,11 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
         TaskKind::Crafter(CrafterTask::WoodTable),
         TaskKind::Zendo(ZendoRuleFamily::SingleFeature),
     ] {
+        let b_max = if matches!(task, TaskKind::Zendo(_)) {
+            256
+        } else {
+            64
+        };
         let b1_diverged = (0..48u64).any(|seed| {
             let s = run_neural_episode(
                 &backend,
@@ -262,7 +276,7 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
                 task,
                 AblationConfig::B1,
                 sub,
-                64,
+                b_max,
                 seed,
                 &mut perf,
                 None,
@@ -274,24 +288,26 @@ fn b0_ignores_goal_anchor_while_b1_uses_it() {
                 task,
                 AblationConfig::B1,
                 cur,
-                64,
+                b_max,
                 seed,
                 &mut perf,
                 None,
             )
             .expect("b1 cur");
+            let sl = s.last().expect("rec");
+            let cl = c.last().expect("rec");
             (
-                s[0].solved,
-                s[0].steps,
-                s[0].verifier_calls,
-                s[0].ood_events,
-                s[0].cegar_splits,
+                sl.solved,
+                sl.steps,
+                sl.verifier_calls,
+                sl.ood_events,
+                sl.cegar_splits,
             ) != (
-                c[0].solved,
-                c[0].steps,
-                c[0].verifier_calls,
-                c[0].ood_events,
-                c[0].cegar_splits,
+                cl.solved,
+                cl.steps,
+                cl.verifier_calls,
+                cl.ood_events,
+                cl.cegar_splits,
             )
         });
         assert!(
