@@ -220,3 +220,21 @@ Lessons for these gates add two kinds of rare episodes, each marked by one input
 | **U5 Curiosity helps learning** | A lone newcomer drawn toward high readings ends with a better exam than one that avoids them, interval above 0 |
 
 Three training seeds, each gate must hold for every seed. Training seeds from `1610000`, evaluation from `1710000`.
+
+### Results
+
+Replay with `meadow gauge 1 2 1 0 60 1` (feature `instinct`); output in `spikes/meadow/results/v4/gauge.jsonl`.
+
+| Gate | Seeds 1, 2, 3 | Verdict |
+|---|---|---|
+| **U1** | rank correlation 0.69, 0.70, 0.69 | **pass** |
+| **U2** | reading falls 1.6%, falls 6.4%, *rises* 2.4% | **fail** |
+| **U3** | open danger reads higher by 0.72, 0.58, 0.65, all intervals above 0 | **pass** |
+| **U4** | mirrored readings rise 5%, 17%, 38%; static ones fall 13%, 13%, 7% | **fail** |
+| **U5** | curious exam *lower* by 1.4, 1.5, 1.0 points, all intervals below 0 | **fail**, reversed |
+
+**The gauge is honest, but its scale moves.** Added after seeing U2 fail, so exploratory: the model builds its own latent space, and that space stretches as it learns, so one unit of error early is not one unit late. Divided by the error of always guessing the average outcome, readings on ordinary games fall in every seed: 0.62 to 0.49, 0.65 to 0.50, 0.62 to 0.49. The true error does the same. "The more it understands, the less noise" holds once the noise is measured against a constant guess. Raw readings must not be compared between checkpoints.
+
+**U4 did not test what it meant to.** Twelve mirrored episodes in 264 were too few to learn from: the model's true error on them rose, and the gauge rose with it. Static readings fell because the model learned to guess the average of the randomness. Whether progress separates the learnable from the unlearnable is still open.
+
+**Raw curiosity costs a little here.** Drawn to high readings, a lone newcomer eats less and learns slightly less. The exam is already near 92, so there is little left to be curious about. This does not show that avoidance is right for harder worlds, and the planner's penalty stays as it is.

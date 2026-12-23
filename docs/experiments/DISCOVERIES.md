@@ -15,7 +15,7 @@ What we have learned, where the evidence is, and which test fails if a change un
 | D3 | Refuted Zendo guesses must not be paid for twice | [Phase 1-B findings](phase1b-findings.md) | `crates/smcts-harness/tests/zendo_codec_replay.rs::masked_zendo_never_double_charges_refuted_submissions` |
 | D4 | Training data must not leak the answer: harvest and evaluation see the same inputs | [Phase 1-A synthesis](phase1a-multidimensional-synthesis.md) | `crates/smcts-harness/tests/zendo_codec_replay.rs::zendo_harvest_replays_identically_through_eval_policy_and_has_no_oracle_leak` |
 | D5 | Only 0.39% of Crafter moves are rejected, so refutation cannot close the Crafter gap | [iteration proposal](phase2-iteration-proposal.md) | none: needs the trained checkpoint and a full Crafter run |
-| D6 | The "denoiser" head is a gauge of understanding: it predicts the model's own error, so less noise means more understood. The planner currently uses it to avoid what it does not understand | [Meadow](phase2-meadow-world.md) | none: whether the gauge is accurate is being tested |
+| D6 | The "denoiser" head is a gauge of understanding: it predicts the model's own error, so less noise means more understood. The planner currently uses it to avoid what it does not understand | [Meadow](phase2-meadow-world.md) | none: needs three training runs; replay with `meadow gauge` |
 
 ## Proof search
 
@@ -39,3 +39,4 @@ What we have learned, where the evidence is, and which test fails if a change un
 | D17 | The recorded Meadow gates reproduce byte for byte | [Meadow](phase2-meadow-world.md) | `spikes/meadow/tests/recorded.rs::brier_gates` |
 | D18 | The neural model learns to play from imitation on 9 x 9 maps and plays larger ones as well | [Meadow](phase2-meadow-world.md) | none: needs about a minute of training per run; replay with `meadow instinct` |
 | D19 | Mixing clear and foggy lessons teaches the model to see through noise; fixed heavy noise on every lesson ruins it. The denoised model is bolder and needs the rulebook to stay safe | [Meadow](phase2-meadow-world.md) | none: needs six training runs; replay with `meadow denoise` |
+| D20 | The gauge tracks true error (rank correlation about 0.69) and falls as the model learns, but only relative to a constant guess: raw readings cannot be compared between checkpoints. Chasing high readings did not help a lone learner | [Meadow](phase2-meadow-world.md) | none: needs three training runs; replay with `meadow gauge` |
