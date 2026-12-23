@@ -69,6 +69,12 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         None
     };
     #[cfg(feature = "neural-burn")]
+    let untrained_rt = if p.use_cuda {
+        Some(smcts_jepa::neural_runtime::NeuralBurnRuntime::from_checkpoint(&untrained_ckpt, true)?)
+    } else {
+        None
+    };
+    #[cfg(feature = "neural-burn")]
     let peer_rts: Vec<smcts_jepa::neural_runtime::NeuralBurnRuntime> = if p.use_cuda {
         peer_ckpts
             .iter()
@@ -94,7 +100,21 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
             NeuralBackend::Cpu(&ckpt)
         }
     };
-    let untrained_backend = NeuralBackend::Cpu(&untrained_ckpt);
+    let untrained_backend = {
+        #[cfg(feature = "neural-burn")]
+        if let Some(ref rt) = untrained_rt {
+            NeuralBackend::Burn {
+                ckpt: &untrained_ckpt,
+                rt,
+            }
+        } else {
+            NeuralBackend::Cpu(&untrained_ckpt)
+        }
+        #[cfg(not(feature = "neural-burn"))]
+        {
+            NeuralBackend::Cpu(&untrained_ckpt)
+        }
+    };
     let ensemble: Vec<NeuralBackend<'_>> = {
         #[cfg(feature = "neural-burn")]
         if !peer_rts.is_empty() {

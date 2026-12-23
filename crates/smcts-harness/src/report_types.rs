@@ -62,7 +62,7 @@ pub(crate) const CORE_SPECS: [(&str, &str, &str); 6] = [
     ("H4", "D2", "D1"),
 ];
 
-pub(crate) const PHASE1A_SPECS: [(&str, &str, &str); 18] = [
+pub(crate) const PHASE1A_SPECS: [(&str, &str, &str); 27] = [
     ("H4-pareto", "D2_ANNEALED", "D1"),
     ("H4-pareto", "D2_ANNEALED", "D2"),
     ("N1", "A3", "B0"),
@@ -77,8 +77,17 @@ pub(crate) const PHASE1A_SPECS: [(&str, &str, &str); 18] = [
     ("N1", "S1_ANCHOR", "B0"),
     ("N1", "S2_EXCL", "B0"),
     ("N1", "S3_HINTS", "B0"),
+    ("N1", "S12_ANCHOR_EXCL", "B0"),
+    ("N1", "S13_ANCHOR_HINTS", "B0"),
+    ("N1", "S23_EXCL_HINTS", "B0"),
     ("N1", "A3_MASKED", "UNTRAINED_MASKED"),
     ("N1", "A3_MASKED", "RANDOM_MASKED"),
     ("N1", "B0_MASKED", "UNTRAINED_MASKED"),
+    ("N1", "B0_MASKED", "RANDOM_MASKED"),
+    ("N1", "A3_MASKED", "CLUE_RANDOM"),
+    ("N1", "B0_MASKED", "CLUE_RANDOM"),
+    ("N1", "A3_MASKED", "B0_MASKED"),
+    ("N1", "B0_MASKED", "B0"),
+    ("N1", "A3_MASKED", "A3"),
     ("N2", "DENOISER_NO_ENERGY", "NO_ENERGY"),
 ];
