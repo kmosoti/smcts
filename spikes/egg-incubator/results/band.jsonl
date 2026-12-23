@@ -1,0 +1,15 @@
+{"exp":"liveness","stateright_catches_pacing":false}
+{"exp":"admission","hazards":40,"faults":0,"worlds":200,"reachable":200,"winnable":200,"memoryless_solves":12,"disagreements":0,"reachable_us":5763,"winnable_us":397}
+{"exp":"admission","hazards":40,"faults":1,"worlds":200,"reachable":200,"winnable":198,"memoryless_solves":14,"disagreements":0,"reachable_us":9900,"winnable_us":731}
+{"exp":"admission","hazards":40,"faults":2,"worlds":200,"reachable":200,"winnable":198,"memoryless_solves":14,"disagreements":0,"reachable_us":19290,"winnable_us":1067}
+{"exp":"admission","hazards":80,"faults":0,"worlds":200,"reachable":200,"winnable":200,"memoryless_solves":3,"disagreements":0,"reachable_us":2628,"winnable_us":372}
+{"exp":"admission","hazards":80,"faults":1,"worlds":200,"reachable":200,"winnable":191,"memoryless_solves":0,"disagreements":0,"reachable_us":8613,"winnable_us":1046}
+{"exp":"admission","hazards":80,"faults":2,"worlds":200,"reachable":200,"winnable":191,"memoryless_solves":0,"disagreements":0,"reachable_us":11225,"winnable_us":1491}
+{"exp":"admission","hazards":120,"faults":0,"worlds":200,"reachable":200,"winnable":200,"memoryless_solves":1,"disagreements":0,"reachable_us":2399,"winnable_us":426}
+{"exp":"admission","hazards":120,"faults":1,"worlds":200,"reachable":200,"winnable":178,"memoryless_solves":1,"disagreements":0,"reachable_us":5700,"winnable_us":1253}
+{"exp":"admission","hazards":120,"faults":2,"worlds":200,"reachable":200,"winnable":163,"memoryless_solves":0,"disagreements":0,"reachable_us":11335,"winnable_us":2100}
+{"exp":"admission","hazards":160,"faults":0,"worlds":200,"reachable":198,"winnable":198,"memoryless_solves":0,"disagreements":0,"reachable_us":1812,"winnable_us":449}
+{"exp":"admission","hazards":160,"faults":1,"worlds":200,"reachable":200,"winnable":135,"memoryless_solves":0,"disagreements":0,"reachable_us":7711,"winnable_us":1627}
+{"exp":"admission","hazards":160,"faults":2,"worlds":200,"reachable":200,"winnable":108,"memoryless_solves":0,"disagreements":0,"reachable_us":11307,"winnable_us":3293}
+{"exp":"architect","band":"sometimes","runs":20,"unwinnable_at_end":0,"calls_start":51,"calls_end":184}
+{"exp":"architect","band":"winnable","runs":20,"unwinnable_at_end":0,"calls_start":51,"calls_end":184}

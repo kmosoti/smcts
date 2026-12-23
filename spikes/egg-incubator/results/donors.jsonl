@@ -1,0 +1,9 @@
+{"exp":"nogood_lookup","clauses":50,"disagreements":0,"varisat_ns":1979,"scan_ns":75}
+{"exp":"nogood_lookup","clauses":500,"disagreements":0,"varisat_ns":3050,"scan_ns":704}
+{"exp":"nogood_lookup","clauses":5000,"disagreements":0,"varisat_ns":3681,"scan_ns":3144}
+{"exp":"saturate","moves":4,"tuples":54,"ms":0}
+{"exp":"saturate","moves":6,"tuples":608,"ms":1}
+{"exp":"saturate","moves":8,"tuples":6058,"ms":23}
+{"exp":"saturate","moves":10,"tuples":57012,"ms":432}
+{"exp":"saturate","moves":12,"tuples":523262,"ms":10770}
+{"exp":"reordered_macros","tried":2702,"same_end_state":2702,"still_safe":1393}
