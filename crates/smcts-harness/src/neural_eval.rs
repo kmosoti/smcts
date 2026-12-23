@@ -149,7 +149,9 @@ pub fn neural_cem_plan_ext(
             inp.allowed_actions,
         );
     }
-    if let Some(hint) = inp.hint_action {
+    if let Some(hint) = inp.hint_action
+        && ext.policy_weight <= 0.0
+    {
         let h_idx = hint % n_act;
         if inp
             .allowed_actions
@@ -157,8 +159,7 @@ pub fn neural_cem_plan_ext(
             .unwrap_or(true)
             && !probs.is_empty()
         {
-            let boost = if ext.policy_weight > 0.0 { 0.15 } else { 0.5 };
-            probs[0][h_idx] += boost;
+            probs[0][h_idx] += 0.5;
             let sum: f32 = probs[0].iter().sum();
             for p in &mut probs[0] {
                 *p /= sum;

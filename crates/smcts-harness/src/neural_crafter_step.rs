@@ -132,15 +132,15 @@ pub(crate) fn verify_and_apply_crafter(
         let after = s.env.snapshot();
         *s.max_milestone = (*s.max_milestone).max(crafter_highest_milestone(&after));
         let progressed = after.task_progress_pct > snap.task_progress_pct
-            || after.player_x != snap.player_x
-            || after.player_y != snap.player_y
-            || after.inventory.wood != snap.inventory.wood
-            || after.inventory.stone != snap.inventory.stone
-            || after.inventory.wood_pickaxe != snap.inventory.wood_pickaxe
-            || after.inventory.stone_pickaxe != snap.inventory.stone_pickaxe
-            || after.inventory.iron_pickaxe != snap.inventory.iron_pickaxe
-            || after.tables_placed != snap.tables_placed
-            || after.furnaces_placed != snap.furnaces_placed;
+            || after.inventory.wood > snap.inventory.wood
+            || after.inventory.stone > snap.inventory.stone
+            || after.inventory.coal > snap.inventory.coal
+            || after.inventory.iron > snap.inventory.iron
+            || after.inventory.wood_pickaxe > snap.inventory.wood_pickaxe
+            || after.inventory.stone_pickaxe > snap.inventory.stone_pickaxe
+            || after.inventory.iron_pickaxe > snap.inventory.iron_pickaxe
+            || after.tables_placed > snap.tables_placed
+            || after.furnaces_placed > snap.furnaces_placed;
         if progressed && let Some(&first_act) = exec_slice.first() {
             s.verified_hints.insert(hkey, first_act.as_index());
         }
