@@ -166,8 +166,8 @@ fn binary_shard_harvest_streaming_roundtrip_contiguous_zendo_and_balanced_bfs() 
         if r.domain_id == DOMAIN_ZENDO && !r.is_contrastive() {
             zendo_steps.entry(r.episode_id).or_default().push(r.step);
         }
-        if r.domain_id == 0 && !r.is_contrastive() && r.action < 4 {
-            dir_counts[usize::from(r.action)] += 1;
+        if r.domain_id == 0 && !r.is_contrastive() && (1..=4).contains(&r.action) {
+            dir_counts[usize::from(r.action - 1)] += 1;
         }
     }
     assert!(
