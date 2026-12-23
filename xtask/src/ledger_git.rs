@@ -152,7 +152,11 @@ mod tests {
         let root = workspace_root();
         let current = fs::read_to_string(root.join(LEDGER_REL)).expect("read ledger");
         verify_git_shas_exist(&root, &current, None, None).expect("HEAD check");
-        verify_git_shas_exist(&root, &current, Some("be4dcf32a7b1"), Some(10))
+        let pinned = load_base_ledger(&root, "be4dcf32a7b1")
+            .expect("load pinned base ledger")
+            .expect("pinned base ledger exists");
+        let pinned_lines = pinned.lines().filter(|l| !l.trim().is_empty()).count();
+        verify_git_shas_exist(&root, &pinned, Some("be4dcf32a7b1"), Some(pinned_lines))
             .expect("BASE_REF check");
     }
 
