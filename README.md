@@ -75,6 +75,7 @@ verification/       # Trust-boundary policy and the `set.mm` propositional fixtu
 - [Phase 2 Architecture](docs/architecture/04-phase2-stratified-runtime.md), [Preregistration](docs/experiments/phase2-preregistration.md), and [Peer Review](docs/experiments/phase2-peer-review.md)
 - [Metamath Testbed: Contract, Gates, and Results](docs/experiments/phase2-metamath-testbed.md)
 - [Phase 2 Iteration Proposal](docs/experiments/phase2-iteration-proposal.md) (not adopted) and [Egg Incubation World: What Holds Up](docs/experiments/phase2-egg-corroboration.md)
+- [Meadow: a Shared World for Interacting Agents](docs/experiments/phase2-meadow-world.md) (exploratory)
 - [Citations](docs/evidence/citations.md)
 - [Linear Rebase and Frozen-Proof ADR](docs/adr/0001-linear-rebase-frozen-proof.md)
 - [Phase 0 Gray-Area Resolutions](docs/adr/0002-phase0-gray-areas.md)

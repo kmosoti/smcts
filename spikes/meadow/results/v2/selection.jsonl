@@ -1,0 +1,5 @@
+{"exp":"selection","pay":"Food","runs":12,"teaching":0.00,"mark":0.02,"honesty":0.55,"trust":0.34,"watch":0.75,"risk":0.34,"shove":0.89,"newcomer_gain":22.5,"aim":0.51}
+{"exp":"selection","pay":"OwnStudents","runs":12,"teaching":-0.00,"mark":0.03,"honesty":0.44,"trust":0.43,"watch":0.75,"risk":0.36,"shove":0.82,"newcomer_gain":23.1,"aim":0.46}
+{"exp":"selection","pay":"Strangers","runs":12,"teaching":-0.00,"mark":0.03,"honesty":0.45,"trust":0.33,"watch":0.81,"risk":0.35,"shove":0.91,"newcomer_gain":23.3,"aim":0.62}
+{"exp":"contrast","gate":"M5","a":"OwnStudents","b":"Food","diff":-0.01,"low":-0.01,"high":0.00,"runs_higher":4}
+{"exp":"contrast","gate":"M5","a":"OwnStudents","b":"Strangers","diff":-0.00,"low":-0.01,"high":0.01,"runs_higher":5}

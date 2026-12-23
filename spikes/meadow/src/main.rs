@@ -1,4 +1,4 @@
-//! Usage: `meadow <gates|selection|tune|watch> [identify] [rules] [talk] [seed]`. Seeds are fixed, output is JSON
+//! Usage: `meadow <gates|selection|deafened|tune|watch> [identify] [rules] [talk] [seed] [tuition] [proper]`. Seeds are fixed, output is JSON
 //! lines. `3 2 0 0` is version 1 of the world.
 
 mod game;
@@ -23,6 +23,8 @@ pub struct Dial {
     pub rules: usize,
     /// Speech between neighbours instead of labels on herbs.
     pub talk: bool,
+    /// Score exams with the Brier rule.
+    pub proper: bool,
     /// First seed, so that tuning never touches the worlds used for the gates.
     pub seed: u64,
 }
@@ -86,9 +88,9 @@ struct Column {
     company_food: Vec<f64>,
 }
 
-fn stage(scene: &Scene, laws: &[Law], from: u64, worlds: u64) -> Column {
+fn stage(scene: &Scene, laws: &[Law], dial: Dial, worlds: u64) -> Column {
     let mut col = Column::default();
-    for w in from..from + worlds {
+    for w in dial.seed..dial.seed + worlds {
         let mut rng = ChaCha8Rng::seed_from_u64(w);
         let law = laws[rng.random_range(0..laws.len())];
         let pasts: Vec<Vec<usize>> = (0..2).map(|_| shuffled_kinds(&mut rng)).collect();
@@ -101,7 +103,7 @@ fn stage(scene: &Scene, laws: &[Law], from: u64, worlds: u64) -> Column {
         g.play(TURNS, &mut rng);
         let new = &g.bodies[..g.bodies.len().min(2)];
         let avg = |f: &dyn Fn(&game::Body) -> f64| mean(&new.iter().map(f).collect::<Vec<_>>());
-        col.exam.push(100.0 * avg(&|b| b.mind.exam(law)));
+        col.exam.push(100.0 * avg(&|b| b.mind.exam(law, dial.proper)));
         col.food.push(avg(&|b| f64::from(b.food)));
         col.deaths.push(avg(&|b| f64::from(b.deaths)));
         col.company_food.push(mean(&g.bodies[new.len()..].iter().map(|b| f64::from(b.food)).collect::<Vec<_>>()));
@@ -110,10 +112,10 @@ fn stage(scene: &Scene, laws: &[Law], from: u64, worlds: u64) -> Column {
 }
 
 /// Four peers with `each` kinds of experience: all the same, or drawn separately.
-fn siblings(plain: Traits, laws: &[Law], from: u64, different: bool, each: usize, channels: Channels) -> Column {
+fn siblings(plain: Traits, laws: &[Law], dial: Dial, different: bool, each: usize, channels: Channels) -> Column {
     let mut col = Column::default();
     let traits = Traits { mark: 1.0, ..plain };
-    for w in from..from + WORLDS {
+    for w in dial.seed..dial.seed + WORLDS {
         let mut rng = ChaCha8Rng::seed_from_u64(50_000 + w);
         let law = laws[rng.random_range(0..laws.len())];
         let pasts: Vec<Vec<usize>> = (0..4).map(|_| shuffled_kinds(&mut rng)).collect();
@@ -121,7 +123,7 @@ fn siblings(plain: Traits, laws: &[Law], from: u64, different: bool, each: usize
         let minds = (0..4).map(|i| experienced(traits, laws, law, past(i))).collect();
         let mut g = Game::new(laws, law, minds, channels, &mut rng);
         g.play(TURNS, &mut rng);
-        col.exam.push(100.0 * mean(&g.bodies.iter().map(|b| b.mind.exam(law)).collect::<Vec<_>>()));
+        col.exam.push(100.0 * mean(&g.bodies.iter().map(|b| b.mind.exam(law, dial.proper)).collect::<Vec<_>>()));
         col.food.push(mean(&g.bodies.iter().map(|b| f64::from(b.food)).collect::<Vec<_>>()));
         col.deaths.push(mean(&g.bodies.iter().map(|b| f64::from(b.deaths)).collect::<Vec<_>>()));
     }
@@ -152,10 +154,10 @@ fn tune() {
         let laws = all_laws(rules);
         let plain = plain(rules);
         for identify in [3, 1, 0] {
-            let d = Dial { identify, rules, talk: true, seed: 900_000 };
+            let d = Dial { identify, rules, talk: true, proper: false, seed: 900_000 };
             let teacher = Traits { mark: 1.0, ..plain };
             let run = |name, company, voices| {
-                stage(&Scene { name, company, channels: d.channels(true, voices), newcomer: plain }, &laws, d.seed, 200)
+                stage(&Scene { name, company, channels: d.channels(true, voices), newcomer: plain }, &laws, d, 200)
             };
             let vague = run("taught", Some(Traits { aim: 0.0, ..teacher }), true);
             let (alone, seen, taught) =
@@ -169,6 +171,33 @@ fn tune() {
             );
         }
     }
+}
+
+/// Follow-up to the version 2 gates: newcomers who hear speech but give it no weight. Whatever
+/// they gain comes from veterans spending turns on talk, not from what is said. Also one teacher.
+fn deafened(dial: Dial) {
+    let laws = all_laws(dial.rules);
+    let plain = plain(dial.rules);
+    let ignore = Traits { trust: 0.5, ..plain };
+    let teacher = Traits { mark: 1.0, ..plain };
+    let babbler = Traits { honesty: 0.5, ..teacher };
+    let run = |name, company, newcomer| {
+        let c = stage(
+            &Scene { name, company: Some(company), channels: dial.channels(true, true), newcomer },
+            &laws,
+            dial,
+            WORLDS,
+        );
+        show(name, &c);
+        c
+    };
+    let quiet = run("watching", plain, plain);
+    let (taught, babbled) = (run("taught", teacher, plain), run("babbled", babbler, plain));
+    let (t0, b0) = (run("taught_ignored", teacher, ignore), run("babbled_ignored", babbler, ignore));
+    contrast("talk_time", ("taught_ignored", &t0.exam), ("watching", &quiet.exam));
+    contrast("talk_time", ("babbled_ignored", &b0.exam), ("watching", &quiet.exam));
+    contrast("content", ("taught", &taught.exam), ("taught_ignored", &t0.exam));
+    contrast("content", ("babbled", &babbled.exam), ("babbled_ignored", &b0.exam));
 }
 
 fn gates(dial: Dial) {
@@ -199,11 +228,11 @@ fn gates(dial: Dial) {
     }
     println!("{{\"exp\":\"prior\",\"exam\":{:.1}}}", {
         let blank = Mind::new(plain, &laws);
-        100.0 * mean(&laws.iter().map(|&l| blank.exam(l)).collect::<Vec<_>>())
+        100.0 * mean(&laws.iter().map(|&l| blank.exam(l, dial.proper)).collect::<Vec<_>>())
     });
     let cols: Vec<Column> = std::thread::scope(|s| {
         let laws = &laws;
-        let jobs: Vec<_> = scenes.iter().map(|c| s.spawn(move || stage(c, laws, dial.seed, WORLDS))).collect();
+        let jobs: Vec<_> = scenes.iter().map(|c| s.spawn(move || stage(c, laws, dial, WORLDS))).collect();
         jobs.into_iter().map(|j| j.join().expect("worker finishes")).collect()
     });
     scenes.iter().zip(&cols).for_each(|(s, c)| show(s.name, c));
@@ -227,7 +256,7 @@ fn gates(dial: Dial) {
     for each in [2, 4, 8] {
         let pair = |channels| {
             std::thread::scope(|s| {
-                let run = |different| siblings(plain, &laws, dial.seed, different, each, channels);
+                let run = |different| siblings(plain, &laws, dial, different, each, channels);
                 let (a, b) = (s.spawn(move || run(false)), s.spawn(move || run(true)));
                 (a.join().expect("worker finishes"), b.join().expect("worker finishes"))
             })
@@ -270,7 +299,7 @@ fn watch(dial: Dial) {
                     b.shoves,
                     b.labels,
                     b.witnessed,
-                    100.0 * b.mind.exam(law)
+                    100.0 * b.mind.exam(law, dial.proper)
                 );
             }
         }
@@ -281,13 +310,23 @@ fn main() {
     let arg = |i: usize, default: usize| {
         std::env::args().nth(i).map_or(default, |a| a.parse().expect("settings are numbers"))
     };
-    let dial =
-        Dial { identify: arg(2, 1) as i32, rules: arg(3, 2), talk: arg(4, 1) == 1, seed: arg(5, 100_000) as u64 };
+    let dial = Dial {
+        identify: arg(2, 1) as i32,
+        rules: arg(3, 2),
+        talk: arg(4, 1) == 1,
+        proper: arg(7, 0) == 1,
+        seed: arg(5, 100_000) as u64,
+    };
     match std::env::args().nth(1).as_deref() {
         Some("gates") => gates(dial),
-        Some("selection") => selection::report(dial),
+        Some("selection") => selection::report(dial, arg(6, 60) as f64),
+        Some("deafened") => deafened(dial),
         Some("tune") => tune(),
         Some("watch") => watch(dial),
-        _ => eprintln!("usage: meadow <gates|selection|tune|watch> [identify] [rules] [talk] [seed]"),
+        _ => {
+            eprintln!(
+                "usage: meadow <gates|selection|deafened|tune|watch> [identify] [rules] [talk] [seed] [tuition] [proper]"
+            )
+        }
     }
 }
