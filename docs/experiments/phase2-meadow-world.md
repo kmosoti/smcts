@@ -200,3 +200,23 @@ The rulebook's own belief is not fogged, only the model's inputs are. A test whe
 
 - The model imitates a hand-made player. It has not discovered anything by itself, and it was not used to plan.
 - One small network, on a small world. Nothing here says the `t9` checkpoint itself can play Meadow: it was trained on Crafter and Zendo and was not used.
+
+## Amendment: the noise gauge (fixed before its implementation)
+
+**What the noise means.** The project owner's intent, which the version 3 text above misread: the denoiser head is not meant to clean up a noisy picture. Its output *is* the noise the world has for the model. The better the model understands what happens next, the less noise. That is what the head is trained on, the size of its own prediction error, so it is a **gauge of understanding**. Version 3's fog tests are about robust senses, a separate matter.
+
+Today the planner adds this gauge as a *penalty*, so it avoids what it does not understand. A learner may need the opposite.
+
+**A known trap.** Some things can never be predicted, such as static on a screen. A gauge of raw error stays high there for ever, and an agent drawn to it stares at static. What separates the two is whether the noise *falls with experience*.
+
+Lessons for these gates add two kinds of rare episodes, each marked by one input: *mirrored* ones, where steps go the opposite way (strange but learnable), and *static* ones, where the wall channel of the outcome is random (never learnable). "Reading" means the head's output for a state and an action.
+
+| Gate | Passes when |
+|---|---|
+| **U1 The gauge is true** | On unseen ordinary games, readings and actual prediction errors have a rank correlation of at least 0.3 |
+| **U2 It falls with learning** | Mean reading on unseen ordinary games is lower after full training than after one eighth of it |
+| **U3 It senses open questions** | For eating a herb, readings are higher when the danger is open (belief between 0.1 and 0.9) than when it is settled, interval above 0 |
+| **U4 Progress beats raw noise** | From one eighth to full training, readings fall by a larger share in mirrored episodes than in static ones |
+| **U5 Curiosity helps learning** | A lone newcomer drawn toward high readings ends with a better exam than one that avoids them, interval above 0 |
+
+Three training seeds, each gate must hold for every seed. Training seeds from `1610000`, evaluation from `1710000`.
