@@ -104,6 +104,17 @@ impl Library {
         Some(Self { grammar, lemmas })
     }
 
+    /// Keep every axiom and definition but only the first `cap` theorems. The axioms are complete
+    /// for propositional logic, so tasks stay provable and only get deeper.
+    pub fn limit_theorems(&mut self, db: &Database, cap: usize) {
+        let mut kept = 0usize;
+        self.lemmas.retain(|l| {
+            let theorem = db.statements[l.stmt].kind == StmtKind::Theorem;
+            kept += usize::from(theorem);
+            !theorem || kept <= cap
+        });
+    }
+
     /// `None` when the theorem is outside the propositional fragment.
     #[must_use]
     pub fn task(&self, db: &Database, stmt: usize) -> Option<Task> {

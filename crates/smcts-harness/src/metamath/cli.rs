@@ -137,6 +137,8 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
         "--threads",
         "--out",
         "--unseal",
+        "--lemma-cap",
+        "--stride",
     ];
     let flags = Flags::parse(args, &known)?;
     let split = Split::parse(flags.get("--split", "dev")).ok_or("invalid --split")?;
@@ -155,8 +157,18 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads: usize = flags.number("--threads", &cores.to_string())?;
 
-    let world = World::new(&read(flags.get("--mm", DEFAULT_MM))?)?;
-    let mut tasks = world.tasks(split);
+    let cap = match flags.get("--lemma-cap", "none") {
+        "none" => None,
+        n => Some(n.parse().map_err(|_| "invalid --lemma-cap")?),
+    };
+    let stride: usize = flags.number("--stride", "1")?;
+
+    let world = World::with_lemma_cap(&read(flags.get("--mm", DEFAULT_MM))?, cap)?;
+    let mut tasks: Vec<_> = world
+        .tasks(split)
+        .into_iter()
+        .step_by(stride.max(1))
+        .collect();
     tasks.truncate(limit);
     let records = world.probe(split, &tasks, &arms, budget, threads);
     let summary = summarize(&records, budget);
