@@ -1,0 +1,9 @@
+{"exp":"scene","name":"watching","exam":89.4,"food":9.00,"deaths":1.55,"veteran_food":13.72}
+{"exp":"scene","name":"taught","exam":97.3,"food":11.50,"deaths":0.82,"veteran_food":10.62}
+{"exp":"scene","name":"babbled","exam":91.3,"food":9.55,"deaths":1.67,"veteran_food":11.12}
+{"exp":"scene","name":"taught_ignored","exam":88.6,"food":9.56,"deaths":1.53,"veteran_food":11.40}
+{"exp":"scene","name":"babbled_ignored","exam":88.6,"food":9.65,"deaths":1.50,"veteran_food":11.15}
+{"exp":"contrast","gate":"talk_time","a":"taught_ignored","b":"watching","diff":-0.84,"low":-1.20,"high":-0.47}
+{"exp":"contrast","gate":"talk_time","a":"babbled_ignored","b":"watching","diff":-0.83,"low":-1.19,"high":-0.47}
+{"exp":"contrast","gate":"content","a":"taught","b":"taught_ignored","diff":8.67,"low":8.36,"high":8.97}
+{"exp":"contrast","gate":"content","a":"babbled","b":"babbled_ignored","diff":2.72,"low":2.34,"high":3.10}

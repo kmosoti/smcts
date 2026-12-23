@@ -137,9 +137,14 @@ impl Mind {
         self.poison.iter().enumerate().filter_map(settled)
     }
 
-    /// Average probability given to the truth over all kinds.
-    pub fn exam(&self, law: Law) -> f64 {
-        let score = |k: usize| if poisonous(law, k) { self.poison[k] } else { 1.0 - self.poison[k] };
+    /// Score over all kinds, 0 to 1. The first version (`proper == false`) averages the chance
+    /// given to the truth, which rewards overconfidence. The Brier version does not: its best
+    /// answer is always one's honest belief.
+    pub fn exam(&self, law: Law, proper: bool) -> f64 {
+        let score = |k: usize| {
+            let miss = if poisonous(law, k) { 1.0 - self.poison[k] } else { self.poison[k] };
+            1.0 - if proper { miss * miss } else { miss }
+        };
         (0..KINDS).map(score).sum::<f64>() / KINDS as f64
     }
 }

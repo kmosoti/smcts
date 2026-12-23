@@ -25,9 +25,6 @@ enum Pay {
     Strangers,
 }
 
-/// Points for lifting both newcomers from the prior to a perfect exam.
-const TUITION: f64 = 60.0;
-
 struct Table {
     seats: [usize; 4],
     food: [f64; 4],
@@ -44,15 +41,22 @@ fn play(pop: &[Traits], seats: [usize; 4], laws: &[Law], dial: Dial, rng: &mut C
             if i < 2 { Mind::new(pop[g], laws) } else { experienced(pop[g], laws, law, &past[..VETERAN_KINDS]) }
         })
         .collect();
-    let before = minds[0].exam(law) + minds[1].exam(law);
+    let before = minds[0].exam(law, dial.proper) + minds[1].exam(law, dial.proper);
     let mut g = Game::new(laws, law, minds, dial.channels(true, true), rng);
     g.play(TURNS, rng);
-    let after = g.bodies[0].mind.exam(law) + g.bodies[1].mind.exam(law);
+    let after = g.bodies[0].mind.exam(law, dial.proper) + g.bodies[1].mind.exam(law, dial.proper);
     let food = [0, 1, 2, 3].map(|i| f64::from(g.bodies[i].food));
     Table { seats, food, gain: (after - before) / 2.0 }
 }
 
-fn generation(pop: &[Traits], pay: Pay, laws: &[Law], dial: Dial, rng: &mut ChaCha8Rng) -> (Vec<Traits>, f64) {
+fn generation(
+    pop: &[Traits],
+    pay: Pay,
+    laws: &[Law],
+    dial: Dial,
+    tuition: f64,
+    rng: &mut ChaCha8Rng,
+) -> (Vec<Traits>, f64) {
     let mut tables = Vec::new();
     let mut order: Vec<usize> = (0..pop.len()).collect();
     for _ in 0..TABLES {
@@ -74,7 +78,7 @@ fn generation(pop: &[Traits], pay: Pay, laws: &[Law], dial: Dial, rng: &mut ChaC
             Pay::Strangers => tables[(i + pop.len() / 4 + 1) % tables.len()].gain,
         };
         for s in 0..4 {
-            earned[t.seats[s]] += t.food[s] + if s >= 2 { TUITION * bonus } else { 0.0 };
+            earned[t.seats[s]] += t.food[s] + if s >= 2 { tuition * bonus } else { 0.0 };
         }
     }
     let mut next: Vec<Traits> = Vec::new();
@@ -93,12 +97,12 @@ fn generation(pop: &[Traits], pay: Pay, laws: &[Law], dial: Dial, rng: &mut ChaC
 }
 
 /// Average traits and newcomer exam gain over the last ten generations of one run.
-fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial) -> [f64; 9] {
+fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial, tuition: f64) -> [f64; 10] {
     let mut rng = ChaCha8Rng::seed_from_u64(dial.seed + seed);
     let mut pop: Vec<Traits> = (0..POPULATION).map(|_| Traits::random(&mut rng)).collect();
-    let mut sums = [0.0; 9];
+    let mut sums = [0.0; 10];
     for g in 0..GENERATIONS {
-        let (next, gain) = generation(&pop, pay, laws, dial, &mut rng);
+        let (next, gain) = generation(&pop, pay, laws, dial, tuition, &mut rng);
         if g + 10 >= GENERATIONS {
             let avg = |f: &dyn Fn(&Traits) -> f64| mean(&pop.iter().map(f).collect::<Vec<_>>());
             // True labels minus false ones, per herb the agent is sure about: -1 lies, +1 teaches.
@@ -113,6 +117,9 @@ fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial) -> [f64; 9] {
                 avg(&|t| t.shove),
                 100.0 * gain,
                 avg(&|t| t.aim),
+                // Information that gets through whatever the convention: positive when speakers
+                // are honest and listeners trust, or when speakers lie and listeners invert.
+                teaching * (2.0 * avg(&|t| t.trust) - 1.0),
             ];
             sums.iter_mut().zip(row).for_each(|(s, r)| *s += r / 10.0);
         }
@@ -121,21 +128,22 @@ fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial) -> [f64; 9] {
     sums
 }
 
-pub fn report(dial: Dial) {
+/// `tuition` is the pay for a full point of average exam gain (0 to 1).
+pub fn report(dial: Dial, tuition: f64) {
     let laws = all_laws(dial.rules);
     let mut teaching: Vec<Vec<f64>> = Vec::new();
     for pay in [Pay::Food, Pay::OwnStudents, Pay::Strangers] {
         let seeds: Vec<u64> = (0..RUNS).collect();
-        let rows: Vec<[f64; 9]> = std::thread::scope(|s| {
+        let rows: Vec<[f64; 10]> = std::thread::scope(|s| {
             let jobs: Vec<_> = seeds
                 .chunks((RUNS as usize).div_ceil(THREADS))
-                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws, dial)).collect::<Vec<_>>()))
+                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws, dial, tuition)).collect::<Vec<_>>()))
                 .collect();
             jobs.into_iter().flat_map(|j| j.join().expect("worker finishes")).collect()
         });
         let col = |i: usize| mean(&rows.iter().map(|r| r[i]).collect::<Vec<_>>());
         println!(
-            "{{\"exp\":\"selection\",\"pay\":\"{pay:?}\",\"runs\":{RUNS},\"teaching\":{:.2},\"mark\":{:.2},\"honesty\":{:.2},\"trust\":{:.2},\"watch\":{:.2},\"risk\":{:.2},\"shove\":{:.2},\"newcomer_gain\":{:.1},\"aim\":{:.2}}}",
+            "{{\"exp\":\"selection\",\"pay\":\"{pay:?}\",\"tuition\":{tuition},\"runs\":{RUNS},\"teaching\":{:.2},\"mark\":{:.2},\"honesty\":{:.2},\"trust\":{:.2},\"watch\":{:.2},\"risk\":{:.2},\"shove\":{:.2},\"newcomer_gain\":{:.1},\"aim\":{:.2}}}",
             col(0),
             col(1),
             col(2),
@@ -146,6 +154,12 @@ pub fn report(dial: Dial) {
             col(7),
             col(8)
         );
+        for (i, r) in rows.iter().enumerate() {
+            println!(
+                "{{\"exp\":\"run\",\"pay\":\"{pay:?}\",\"tuition\":{tuition},\"run\":{i},\"talk\":{:.2},\"honesty\":{:.2},\"trust\":{:.2},\"aim\":{:.2},\"understood\":{:.2},\"newcomer_gain\":{:.1}}}",
+                r[1], r[2], r[3], r[8], r[9], r[7]
+            );
+        }
         teaching.push(rows.iter().map(|r| r[0]).collect());
     }
     for (name, other) in [("Food", 0), ("Strangers", 2)] {
