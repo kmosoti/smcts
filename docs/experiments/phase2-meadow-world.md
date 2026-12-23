@@ -72,3 +72,64 @@ M1 to M6 keep their thresholds, with speech in place of labels. One gate is adde
 | Gate | Passes when |
 |---|---|
 | **M7 Understanding the listener matters** | Aimed teaching beats equally honest unaimed teaching by at least 2 points, interval excludes 0 |
+
+## Results, version 2 (speech)
+
+One run on the fixed seeds, 1,000 worlds per contrast.
+
+| Gate | Result | Verdict |
+|---|---|---|
+| M1 | watching others versus alone: `+6.4 [5.9, 6.8]` | **pass** |
+| M2 | honest aimed speech versus silent veterans: `+7.7 [7.3, 8.0]` | **pass** |
+| M3 | different versus identical siblings: `+4.0`, `+6.8`, `+7.0`. Without contact: `+0.3` to `+0.7` | **pass** |
+| M4 | random speech versus silence: `+1.9 [1.5, 2.3]` | **fail** |
+| M5 | evolved honest speech, own students versus food pay: `-0.01 [-0.01, 0.00]` | **fail** |
+| M6 | newcomer alone: `83.2` | **pass** |
+| M7 | aimed versus unaimed teaching: `+4.5 [4.2, 4.8]` | **pass** |
+
+M1 and M3 pass, so the world is not rejected. M5 failed, so under the rule fixed in advance this version supports memory and teaching tests but no claim about *emergent* teaching. The follow-up below was designed after seeing this and is exploratory.
+
+## Follow-up (exploratory, after the gates)
+
+### The exam could be gamed
+
+M4 failed because of the exam, not the world. Averaging the probability given to the truth rewards sounding certain, so confident nonsense scored better than honest doubt. The Brier rule, under which an honest belief is always the best answer, removes the effect. Fresh seeds `300000+`:
+
+| Contrast | First exam | Brier exam |
+|---|---|---|
+| Random speech versus silence | `+1.9` | `-0.1 [-0.4, 0.2]` |
+| Lies versus silence | `-2.0` | `-4.2 [-4.6, -3.9]` |
+| Honest aimed speech versus silence | `+7.7` | `+4.4 [4.2, 4.5]` |
+| Aimed versus unaimed teaching | `+4.5` | `+2.4 [2.2, 2.5]` |
+
+The Brier scale is tighter: watching scores 94.8 and being taught scores 99.1 out of 100, so teaching removes about 84% of the error that watching leaves. Veterans pay about 3 of 14 food for it. Newcomers who hear speech but ignore it gain nothing, so the benefit is in what is said.
+
+### Teaching evolves when teachers are paid enough for their own students
+
+M5 failed because 60 points of pay was worth less than the food given up. Forty generations, 24 populations per cell over two seed sets, Brier exam. "Working" means information gets through on average (talk x honesty x trust above 0.1, both rescaled to -1..1); that cut-off was chosen after looking.
+
+| Pay per full exam gain | Paid for own students | Paid for strangers' students | Food only |
+|---|---|---|---|
+| 960 | **15 of 24 working** (11 honest, 4 inverted) | 0 of 24 | 0 of 24 |
+| 3,840 | **14 of 24 working** (12 honest, 2 inverted) | 1 of 24, and 6 that mislead | 0 of 24 |
+
+At 60 no population of 12 got there, and at 240 one of 12 did. The strangers column has the same kind of pay without the link to teaching, so the link is what matters, not the money.
+
+**Six populations evolved an inverted code.** Speakers nearly always say the opposite of the truth (honesty 0.02 to 0.16) and listeners have learned to flip it (trust 0.04 to 0.32). Inside the group it works. To an outsider every sentence is a lie. Averaging over populations hid this completely: mean honesty looked like a coin toss.
+
+## What this teaches the incubator
+
+1. **Meeting is what makes difference useful.** Separate siblings gain almost nothing from having different pasts until they share a world.
+2. **Watching gives most of the easy knowledge away.** Teaching earns its cost only for what behaviour does not show.
+3. **A good teacher models the listener.** Choosing what to say by what the listener lacks beats saying random true things, at the same honesty.
+4. **Pay a teacher for its own student's solo exam**, and enough to cover the cost.
+5. **Score with a proper rule.** Any exam that rewards confidence will breed confident nonsense.
+6. **Test with outsiders.** Without a listener from another population, or a verifier reading the messages, a private code looks like success from the inside and like lying from the outside.
+
+## Not shown
+
+The traits were designed by hand, so selection found strategies and conventions, not new abilities. There is no neural network here. Nothing here shows open-ended emergence, or that these results carry over to larger worlds or to language.
+
+## Next step
+
+Replace the hand-made policy with a small learned one, keep the exact belief tracker as the reference to beat, use three rules, and add an outsider exam. That is `X10`, with arm (c) paid as in point 4.
