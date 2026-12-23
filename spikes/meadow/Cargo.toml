@@ -1,0 +1,16 @@
+[package]
+name = "meadow"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Exploratory spike: a shared world with hidden laws, bodies, and marks"
+
+# Own workspace on purpose: nothing here may leak into the smcts dependency graph.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+rand = "0.9"
+rand_chacha = "0.9"
