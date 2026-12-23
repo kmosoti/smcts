@@ -1,9 +1,9 @@
+use crate::ledger_git::{load_base_ledger, verify_git_shas_exist};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
-const LEDGER_REL: &str = "docs/experiments/ledger.jsonl";
+pub(crate) const LEDGER_REL: &str = "docs/experiments/ledger.jsonl";
 const EXPECTED_SCHEMA: &str = "smcts.experiment_ledger.v1";
 const VALID_STATUSES: &[&str] = &["passed", "failed", "not_run", "skipped", "inconclusive"];
 
@@ -60,7 +60,7 @@ fn check_json_object_balance(line: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_all_string_values<'a>(line: &'a str, key: &str) -> Vec<&'a str> {
+pub(crate) fn extract_all_string_values<'a>(line: &'a str, key: &str) -> Vec<&'a str> {
     let needle = format!("\"{key}\":\"");
     let mut out = Vec::new();
     let mut cursor = 0usize;
@@ -226,72 +226,6 @@ pub fn validate_ledger_contents(current: &str, base: Option<&str>) -> Result<usi
     Ok(cur_lines.len())
 }
 
-const LEGACY_SHA_ERRATA: &[(&str, &str)] = &[("EXP-2026-12-22-004", "d1f94814")];
-
-fn verify_git_shas_exist(root: &Path, current: &str) -> Result<(), String> {
-    for (idx, line) in current
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .enumerate()
-    {
-        let lineno = idx + 1;
-        let run_id = extract_all_string_values(line, "run_id")
-            .first()
-            .copied()
-            .unwrap_or("");
-        let Some(&git_sha) = extract_all_string_values(line, "git_sha").first() else {
-            continue;
-        };
-        if LEGACY_SHA_ERRATA
-            .iter()
-            .any(|&(rid, sha)| rid == run_id && sha == git_sha)
-        {
-            continue;
-        }
-        let out = Command::new("git")
-            .args(["merge-base", "--is-ancestor", git_sha, "HEAD"])
-            .current_dir(root)
-            .output()
-            .map_err(|e| format!("git merge-base {git_sha}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "{LEDGER_REL}:{lineno}: git_sha `{git_sha}` for `{run_id}` is not reachable from HEAD"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn load_base_ledger(root: &Path, base_ref: &str) -> Result<Option<String>, String> {
-    if base_ref == "0000000000000000000000000000000000000000" {
-        return Ok(None);
-    }
-    // Fail closed if BASE_REF itself is not a valid commit object.
-    let check_ref = Command::new("git")
-        .args(["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("git rev-parse {base_ref}: {e}"))?;
-    if !check_ref.status.success() {
-        return Err(format!(
-            "INVALID BASE_REF `{base_ref}`: {}",
-            String::from_utf8_lossy(&check_ref.stderr).trim()
-        ));
-    }
-    let spec = format!("{base_ref}:{LEDGER_REL}");
-    let out = Command::new("git")
-        .args(["show", &spec])
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("git show {spec}: {e}"))?;
-    if out.status.success() {
-        Ok(Some(String::from_utf8_lossy(&out.stdout).to_string()))
-    } else {
-        Ok(None)
-    }
-}
-
 pub fn run(root: &Path, base_ref: Option<&str>) -> Result<(), String> {
     let path = root.join(LEDGER_REL);
     let current = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
@@ -299,8 +233,14 @@ pub fn run(root: &Path, base_ref: Option<&str>) -> Result<(), String> {
         Some(b) if !b.is_empty() => load_base_ledger(root, b)?,
         _ => None,
     };
+    let base_line_count = base.as_deref().map(|text| {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .count()
+    });
     let count = validate_ledger_contents(&current, base.as_deref())?;
-    verify_git_shas_exist(root, &current)?;
+    verify_git_shas_exist(root, &current, base_ref, base_line_count)?;
     println!("ledger-check: ok ({count} immutable records verified)");
     Ok(())
 }
