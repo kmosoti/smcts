@@ -1,4 +1,4 @@
-use crate::config::{ControlMode, TargetAnchorMode, ZendoMaskMode};
+use crate::config::{ControlMode, ExecMode, TargetAnchorMode, ZendoMaskMode, ZendoPlannerMode};
 use smcts_jepa::{JepaCheckpoint, NEURAL_LATENT_DIM, NeuralStepOutput, OBS_INPUT_DIM};
 use std::time::Instant;
 
@@ -24,6 +24,11 @@ pub struct NeuralRunOptions {
     pub use_exclusions: Option<bool>,
     pub use_hints: Option<bool>,
     pub zendo_mask: ZendoMaskMode,
+    pub exec_mode: ExecMode,
+    pub zendo_planner: ZendoPlannerMode,
+    pub value_weight: f32,
+    pub policy_weight: f32,
+    pub feas_log_weight: f32,
 }
 
 impl Default for NeuralRunOptions {
@@ -41,6 +46,11 @@ impl Default for NeuralRunOptions {
             use_exclusions: None,
             use_hints: None,
             zendo_mask: ZendoMaskMode::None,
+            exec_mode: ExecMode::OpenLoop,
+            zendo_planner: ZendoPlannerMode::Cem,
+            value_weight: 0.0,
+            policy_weight: 0.0,
+            feas_log_weight: 0.0,
         }
     }
 }
@@ -130,15 +140,63 @@ impl<'a> NeuralBackend<'a> {
         domain_id: u8,
         perf: &mut NeuralPerfCounters,
     ) -> Result<[f32; NEURAL_LATENT_DIM], String> {
+        self.encode_slice(obs, domain_id, perf)
+    }
+
+    pub fn encode_slice(
+        &self,
+        obs: &[f32],
+        domain_id: u8,
+        perf: &mut NeuralPerfCounters,
+    ) -> Result<[f32; NEURAL_LATENT_DIM], String> {
         let t0 = Instant::now();
         let out: [f32; NEURAL_LATENT_DIM] = match self {
-            Self::Cpu(c) => c.encode_cpu_domain(obs, domain_id),
+            Self::Cpu(c) => c.encode_cpu_slice(obs, domain_id),
             #[cfg(feature = "neural-burn")]
-            Self::Burn { rt, .. } => rt.encode_single_domain(obs, domain_id)?,
+            Self::Burn { rt, .. } => rt.encode_single_slice(obs, domain_id)?,
         };
         perf.encode_calls += 1;
         perf.infer_ns += t0.elapsed().as_nanos() as u64;
         Ok(out)
+    }
+
+    pub fn predict_policy_domain(
+        &self,
+        z: &[f32; NEURAL_LATENT_DIM],
+        domain_id: u8,
+        perf: &mut NeuralPerfCounters,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let t0 = Instant::now();
+        let out = match self {
+            Self::Cpu(c) => c.predict_policy_cpu(z, domain_id),
+            #[cfg(feature = "neural-burn")]
+            Self::Burn { rt, .. } => rt.predict_policy_domain(z, domain_id)?,
+        };
+        if out.is_some() {
+            perf.infer_ns += t0.elapsed().as_nanos() as u64;
+        }
+        Ok(out)
+    }
+
+    #[cfg(feature = "neural-burn")]
+    pub fn rollout_cem_gpu(
+        &self,
+        z_curr: &[f32; NEURAL_LATENT_DIM],
+        seqs: &[Vec<usize>],
+        domain_id: u8,
+        norm_cap: f32,
+        perf: &mut NeuralPerfCounters,
+    ) -> Result<Option<smcts_jepa::neural_runtime::GpuRolloutSummary>, String> {
+        match self {
+            Self::Cpu(_) => Ok(None),
+            Self::Burn { rt, .. } => {
+                let t0 = Instant::now();
+                let res = rt.rollout_cem_gpu(z_curr, seqs, domain_id, norm_cap)?;
+                perf.batch_calls += 1;
+                perf.infer_ns += t0.elapsed().as_nanos() as u64;
+                Ok(Some(res))
+            }
+        }
     }
 
     pub fn predict_batch(

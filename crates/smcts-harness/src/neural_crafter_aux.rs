@@ -4,6 +4,7 @@ use crate::config::{AblationConfig, BUDGET_LADDER, TargetAnchorMode, TaskKind};
 use crate::core_loop::sync_cell_lit;
 use crate::crafter_plan::guided_segment;
 use crate::features::{crafter_goal_anchor, crafter_subgoal_anchor};
+use crate::features_rich::{crafter_goal_rich_obs, crafter_subgoal_rich_obs};
 use crate::live_emitter::LiveEmitter;
 use crate::neural_eval::{
     NeuralBackend, NeuralCemResult, NeuralPerfCounters, build_neural_latent_model,
@@ -16,8 +17,47 @@ use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{ActionId, CellId, Lit, Stage, VarId};
 use smcts_core::{Directive, Observation, SmctsCore};
-use smcts_jepa::{DOMAIN_CRAFTER, ExclusionBox, LatentVec, NEURAL_LATENT_DIM, pack_obs_input};
+use smcts_jepa::{
+    CRAFTER_ACTION_COUNT, DOMAIN_CRAFTER, ExclusionBox, LatentVec, NEURAL_LATENT_DIM,
+    RICH_OBS_INPUT_DIM, pack_obs_input,
+};
 use smcts_verifier::{CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask};
+use std::collections::BTreeMap;
+
+pub type CrafterStateKey = (u8, u8, u8, u8, u8, u8, u8, u8, u8);
+
+#[must_use]
+pub fn crafter_state_key(snap: &CrafterSnapshot) -> CrafterStateKey {
+    (
+        snap.player_x,
+        snap.player_y,
+        snap.facing as u8,
+        snap.inventory.wood.min(5),
+        snap.inventory.stone.min(5),
+        snap.inventory.wood_pickaxe.min(1),
+        snap.inventory.stone_pickaxe.min(1),
+        snap.tables_placed.min(1) as u8,
+        snap.furnaces_placed.min(1) as u8,
+    )
+}
+
+#[must_use]
+pub fn crafter_allowed_mask(
+    refuted: &BTreeMap<CrafterStateKey, [bool; CRAFTER_ACTION_COUNT]>,
+    key: CrafterStateKey,
+) -> Option<[bool; CRAFTER_ACTION_COUNT]> {
+    let blocked = refuted.get(&key)?;
+    let mut allowed = [true; CRAFTER_ACTION_COUNT];
+    let mut open = 0usize;
+    for a in 0..CRAFTER_ACTION_COUNT {
+        if blocked[a] {
+            allowed[a] = false;
+        } else {
+            open += 1;
+        }
+    }
+    if open == 0 { None } else { Some(allowed) }
+}
 
 #[must_use]
 pub fn select_crafter_candidate(
@@ -142,13 +182,25 @@ pub fn resolve_crafter_anchor(
     mode: TargetAnchorMode,
     perf: &mut NeuralPerfCounters,
 ) -> Result<LatentVec, String> {
-    let raw = match mode {
-        TargetAnchorMode::Subgoal => crafter_subgoal_anchor(snap, subgoal),
-        TargetAnchorMode::Terminal => crafter_goal_anchor(snap),
-        TargetAnchorMode::Current => return Ok(z_cell),
+    if mode == TargetAnchorMode::Current {
+        return Ok(z_cell);
+    }
+    let g_z = if backend.ckpt().arch.input_dim == RICH_OBS_INPUT_DIM {
+        let rich = match mode {
+            TargetAnchorMode::Subgoal => crafter_subgoal_rich_obs(snap, subgoal),
+            TargetAnchorMode::Terminal => crafter_goal_rich_obs(snap),
+            TargetAnchorMode::Current => unreachable!(),
+        };
+        backend.encode_slice(&rich, DOMAIN_CRAFTER, perf)?
+    } else {
+        let raw = match mode {
+            TargetAnchorMode::Subgoal => crafter_subgoal_anchor(snap, subgoal),
+            TargetAnchorMode::Terminal => crafter_goal_anchor(snap),
+            TargetAnchorMode::Current => unreachable!(),
+        };
+        let g_obs = pack_obs_input(&raw, patch);
+        backend.encode_domain(&g_obs, DOMAIN_CRAFTER, perf)?
     };
-    let g_obs = pack_obs_input(&raw, patch);
-    let g_z = backend.encode_domain(&g_obs, DOMAIN_CRAFTER, perf)?;
     Ok(backend.ckpt().project_to_cell(&g_z))
 }
 

@@ -1,20 +1,25 @@
 use crate::a2ui::BackjumpArc;
-use crate::config::{AblationConfig, ControlMode};
+use crate::config::{AblationConfig, ControlMode, ExecMode};
 use crate::core_loop::{
-    find_or_alloc_query_cell, handle_refutation_at_step, is_cell_blocked, parse_rollout_directive,
+    find_or_alloc_query_cell_with_radius, is_cell_blocked, parse_rollout_directive,
     record_budget_timeout,
 };
-use crate::crafter_plan::{is_benign_facing_turn, is_concrete_violation, next_subgoal};
-use crate::features::crafter_snapshot_to_features;
+use crate::crafter_plan::next_subgoal;
+use crate::features_rich::{crafter_highest_milestone, encode_crafter_obs_for_dim};
 use crate::live_emitter::LiveEmitter;
 use crate::neural_crafter_aux::{
-    budget_ladder_upto, build_crafter_record, emit_crafter_step_frame, make_cegar_policy,
-    make_conformal_schedule, propose_crafter_candidate, resolve_crafter_anchor,
-    select_crafter_candidate,
+    CrafterStateKey, budget_ladder_upto, build_crafter_record, crafter_allowed_mask,
+    crafter_state_key, emit_crafter_step_frame, make_cegar_policy, make_conformal_schedule,
+    propose_crafter_candidate, resolve_crafter_anchor, select_crafter_candidate,
 };
+pub use crate::neural_crafter_step::run_neural_crafter;
+use crate::neural_crafter_step::{
+    CrafterHintKey, CrafterVerifyState, build_crafter_diag, verify_and_apply_crafter,
+};
+use crate::neural_diag::CrafterEpisodeDiag;
 use crate::neural_eval::{
-    NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions, neural_cem_plan,
-    push_cell_witness,
+    NeuralBackend, NeuralCemExtOpts, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
+    neural_cem_plan_ext,
 };
 use crate::schemas::{
     crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
@@ -23,16 +28,14 @@ use crate::telemetry::PilotRecord;
 use smcts_bridge::CellRegistry;
 use smcts_core::provenance::AtomKind;
 use smcts_core::types::{CellId, Lit, Stage};
-use smcts_core::{Directive, Mode, Observation, SmctsCore};
-use smcts_jepa::{DOMAIN_CRAFTER, NEURAL_LATENT_DIM, encode_crafter, pack_obs_input};
+use smcts_core::{Directive, Mode, SmctsCore};
+use smcts_jepa::{CRAFTER_ACTION_COUNT, DOMAIN_CRAFTER};
 use smcts_verifier::{CrafterConfig, CrafterEnv, CrafterTask};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-type CrafterHintKey = (u8, u8, u8, u8, u8, u8, u8);
-
 #[allow(clippy::too_many_arguments)]
-pub fn run_neural_crafter(
+pub fn run_neural_crafter_with_diag(
     backend: &NeuralBackend<'_>,
     ensemble: &[NeuralBackend<'_>],
     task: CrafterTask,
@@ -42,7 +45,7 @@ pub fn run_neural_crafter(
     seed: u64,
     perf: &mut NeuralPerfCounters,
     mut emitter: Option<&mut LiveEmitter>,
-) -> Result<Vec<PilotRecord>, String> {
+) -> Result<(Vec<PilotRecord>, Vec<CrafterEpisodeDiag>), String> {
     let ckpt = backend.ckpt();
     let cfg_label = opts.config_label(config);
     let ladder = budget_ladder_upto(max_budget);
@@ -50,28 +53,42 @@ pub fn run_neural_crafter(
     let mut core = SmctsCore::new(config.core_config(ladder[0]));
     let mut registry = CellRegistry::new();
     let mut witnesses: BTreeMap<CellId, Vec<([f32; 24], bool)>> = BTreeMap::new();
+    let mut refuted_actions: BTreeMap<CrafterStateKey, [bool; CRAFTER_ACTION_COUNT]> =
+        BTreeMap::new();
     let sched = make_conformal_schedule(ckpt.effective_linf_quantile(), config, opts.annealed);
     let policy = make_cegar_policy(config);
-    let eff_anchor = opts.eff_use_anchor(config);
-    let eff_excl = opts.eff_use_exclusions(config);
-    let eff_hints = opts.eff_use_hints(config);
+    let (eff_anchor, eff_excl, eff_hints) = (
+        opts.eff_use_anchor(config),
+        opts.eff_use_exclusions(config),
+        opts.eff_use_hints(config),
+    );
     let horizon = if opts.cem_horizon == 0 {
         5
     } else {
         opts.cem_horizon
+    };
+    let cell_radius = if config.cegar_d_max() > 0 { 0.10 } else { 0.04 };
+    let ext_opts = NeuralCemExtOpts {
+        exact_enum: false,
+        value_weight: opts.value_weight,
+        policy_weight: opts.policy_weight,
+        feas_log_weight: opts.feas_log_weight,
     };
 
     let goal_var = core.register_atom(AtomKind::Fluent(Stage(0), task_goal_fluent(task)));
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
     let fluents = crafter_fluent_specs();
     let schemas = crafter_action_schemas();
-    let mu_prior = ckpt.project_to_cell(&[0.0f32; NEURAL_LATENT_DIM]);
+    let mu_prior = ckpt.domain_mu_prior_cell(DOMAIN_CRAFTER);
     let mut verified_hints: BTreeMap<CrafterHintKey, usize> = BTreeMap::new();
 
     let mut records = Vec::with_capacity(ladder.len());
+    let mut diags = Vec::with_capacity(ladder.len());
     let (mut symbolic_ns, mut predictor_evals, mut verifier_calls, mut ood_events) =
         (0u64, 0usize, 0usize, 0usize);
     let (mut total_iters, mut failed_attempts) = (0u32, 0u32);
+    let (mut max_milestone, mut rejected_plans, mut prefix_steps, mut r_minus_blocks) =
+        (0u8, 0u32, 0u32, 0u32);
     let mut pending_mid_lit: Option<Lit> = None;
     let mut last_cut: Option<BackjumpArc> = None;
     let mut last_encoded_stage: Option<Stage> = None;
@@ -90,10 +107,10 @@ pub fn run_neural_crafter(
         {
             total_iters += 1;
             let snap = env.snapshot();
+            max_milestone = max_milestone.max(crafter_highest_milestone(&snap));
             let patch: Vec<u8> = snap.local_patch.iter().map(|t| *t as u8).collect();
-            let obs_f = encode_crafter(&crafter_snapshot_to_features(&snap));
-            let z_neural =
-                backend.encode_domain(&pack_obs_input(&obs_f, &patch), DOMAIN_CRAFTER, perf)?;
+            let obs_vec = encode_crafter_obs_for_dim(ckpt.arch.input_dim, &snap);
+            let z_neural = backend.encode_slice(&obs_vec, DOMAIN_CRAFTER, perf)?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let subgoal = next_subgoal(&snap);
             let goal_anchor = resolve_crafter_anchor(
@@ -120,6 +137,16 @@ pub fn run_neural_crafter(
                 snap.inventory.wood_pickaxe.min(1),
                 snap.inventory.stone.min(4),
             );
+            let skey = crafter_state_key(&snap);
+            let mask_opt = if eff_excl && opts.control_mode != ControlMode::Oracle {
+                let m = crafter_allowed_mask(&refuted_actions, skey);
+                if m.is_some() {
+                    r_minus_blocks += 1;
+                }
+                m
+            } else {
+                None
+            };
 
             let t_sym = Instant::now();
             let Some(mut rctx) = parse_rollout_directive(
@@ -135,13 +162,19 @@ pub fn run_neural_crafter(
             if !eff_excl {
                 rctx.exclusions.clear();
             }
-            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, false);
+            let (q_cell, _) = find_or_alloc_query_cell_with_radius(
+                &mut core,
+                &mut registry,
+                &z_cell,
+                false,
+                cell_radius,
+            );
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
             let cem_seed = seed
                 .wrapping_mul(0x9e37_79b9)
                 .wrapping_add(u64::from(total_iters));
-            let cem_res = neural_cem_plan(
+            let cem_res = neural_cem_plan_ext(
                 &NeuralCemPlanInput {
                     backend,
                     ensemble,
@@ -157,7 +190,7 @@ pub fn run_neural_crafter(
                     hint_action: eff_hints
                         .then(|| verified_hints.get(&hkey).copied())
                         .flatten(),
-                    allowed_actions: None,
+                    allowed_actions: mask_opt.as_ref().map(|m| m.as_slice()),
                     denoiser_weight: opts.denoiser_weight,
                     disagreement_threshold: opts.disagreement_threshold,
                     potential_shaping: opts.potential_shaping,
@@ -165,6 +198,7 @@ pub fn run_neural_crafter(
                     horizon,
                     seed: cem_seed,
                 },
+                &ext_opts,
                 perf,
             )?;
             predictor_evals += cem_res.evals;
@@ -181,11 +215,15 @@ pub fn run_neural_crafter(
                 cell_blocked,
                 cem_res.disagreement_stop,
             );
-            if opts.control_mode == ControlMode::RandomStep {
+            if opts.control_mode == ControlMode::RandomStep
+                || (opts.exec_mode == ExecMode::Receding
+                    && !opts.control_mode.allow_oracle_fallback())
+            {
                 candidate.truncate(1);
             }
             if candidate.is_empty() {
-                failed_attempts += 2;
+                failed_attempts += 1;
+                rejected_plans += 1;
                 continue;
             }
 
@@ -206,74 +244,46 @@ pub fn run_neural_crafter(
                 if matches!(next_dir, Directive::Done(_)) {
                     break;
                 }
-                failed_attempts += 2;
+                failed_attempts += 1;
+                rejected_plans += 1;
                 continue;
             }
 
-            verifier_calls += 1;
-            let check = env.verify_segment(&candidate);
-            let hard_fail = !check.ok && !is_benign_facing_turn(&candidate, &check.violations);
-            if !hard_fail && !cell_blocked {
-                for &act in &candidate {
-                    let _ = env.step(act);
-                    if env.is_task_solved() || !env.snapshot().alive {
-                        break;
-                    }
-                }
-                let after = env.snapshot();
-                let progressed = after.task_progress_pct > snap.task_progress_pct
-                    || after.player_x != snap.player_x
-                    || after.player_y != snap.player_y
-                    || after.inventory.wood != snap.inventory.wood
-                    || after.inventory.stone != snap.inventory.stone
-                    || after.inventory.wood_pickaxe != snap.inventory.wood_pickaxe
-                    || after.inventory.stone_pickaxe != snap.inventory.stone_pickaxe
-                    || after.inventory.iron_pickaxe != snap.inventory.iron_pickaxe
-                    || after.tables_placed != snap.tables_placed
-                    || after.furnaces_placed != snap.furnaces_placed;
-                if progressed && let Some(&first_act) = candidate.first() {
-                    verified_hints.insert(hkey, first_act.as_index());
-                }
-                let solved = env.is_task_solved();
-                let next_st = Stage(st.0.saturating_add(candidate.len().max(1) as u16));
-                let committed = if solved {
-                    vec![Lit::pos(sg_var), Lit::pos(goal_var)]
-                } else {
-                    vec![Lit::pos(sg_var)]
-                };
-                let _ = core.step(Observation::Verified {
-                    goal_reached: solved,
-                    committed_lits: committed,
-                    next_stage: next_st,
-                });
-                push_cell_witness(&mut witnesses, q_cell.id, z_cell, true);
-            } else {
-                failed_attempts += 2;
-                push_cell_witness(&mut witnesses, q_cell.id, cem_res.best_cell, false);
-                let viol_step = check.violations.first().map(|v| v.step_index);
-                let spurious = !is_concrete_violation(&check.violations) || cell_blocked;
-                let cell_wits = witnesses.get(&q_cell.id).map_or(&[][..], Vec::as_slice);
-                let (mid, cut) = handle_refutation_at_step(
-                    &mut core,
-                    &mut registry,
-                    config,
-                    &q_cell,
-                    st,
-                    &aids,
-                    viol_step,
-                    &z_cell,
-                    &cem_res.best_cell,
-                    spurious,
-                    policy,
-                    cell_wits,
-                    rung_budget,
-                    &mut symbolic_ns,
-                )?;
-                pending_mid_lit = mid;
-                if cut.is_some() {
-                    last_cut = cut;
-                }
-            }
+            let mut vstate = CrafterVerifyState {
+                env: &mut env,
+                core: &mut core,
+                registry: &mut registry,
+                witnesses: &mut witnesses,
+                refuted_actions: &mut refuted_actions,
+                verified_hints: &mut verified_hints,
+                max_milestone: &mut max_milestone,
+                failed_attempts: &mut failed_attempts,
+                rejected_plans: &mut rejected_plans,
+                prefix_steps: &mut prefix_steps,
+                verifier_calls: &mut verifier_calls,
+                symbolic_ns: &mut symbolic_ns,
+                pending_mid_lit: &mut pending_mid_lit,
+                last_cut: &mut last_cut,
+            };
+            verify_and_apply_crafter(
+                &mut vstate,
+                &snap,
+                &candidate,
+                &aids,
+                &q_cell,
+                st,
+                sg_var,
+                goal_var,
+                &z_cell,
+                hkey,
+                skey,
+                config,
+                policy,
+                opts.exec_mode,
+                eff_excl,
+                cell_blocked,
+                rung_budget,
+            )?;
 
             if let Some(em) = emitter.as_deref_mut()
                 && total_iters % 6 == 1
@@ -307,7 +317,8 @@ pub fn run_neural_crafter(
                 &mut symbolic_ns,
             );
         }
-        records.push(build_crafter_record(
+        max_milestone = max_milestone.max(crafter_highest_milestone(&env.snapshot()));
+        let rec = build_crafter_record(
             task,
             cfg_label,
             rung_budget,
@@ -318,7 +329,18 @@ pub fn run_neural_crafter(
             symbolic_ns,
             ood_events,
             &core,
+        );
+        diags.push(build_crafter_diag(
+            task,
+            cfg_label,
+            seed,
+            &rec,
+            max_milestone,
+            rejected_plans,
+            prefix_steps,
+            r_minus_blocks,
         ));
+        records.push(rec);
     }
-    Ok(records)
+    Ok((records, diags))
 }

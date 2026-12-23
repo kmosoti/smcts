@@ -202,11 +202,21 @@ pub fn handle_refutation_at_step(
                 } else {
                     exactness
                 };
+                let has_pos = wits.iter().any(|(_, ok)| *ok);
+                let neg_cnt = wits.iter().filter(|(_, ok)| !*ok).count();
+                let defer_ban = exactness == Exactness::Budget(0)
+                    && q_cell.depth < config.cegar_d_max()
+                    && has_pos
+                    && neg_cnt < policy.min_neg_witnesses.max(2).saturating_add(2);
                 let _ = core.step(Observation::RefinedCells {
                     parent_cell: cell_id,
                     child_cells: Vec::new(),
                     resolved: true,
-                    refutation_lits: Some(vec![c_lit.negate()]),
+                    refutation_lits: if defer_ban {
+                        None
+                    } else {
+                        Some(vec![c_lit.negate()])
+                    },
                     exactness: eff_exact,
                 });
             }

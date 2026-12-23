@@ -4,8 +4,13 @@ pub mod checkpoint;
 pub mod core_mode;
 pub mod embed;
 pub mod energy;
+pub mod ext_weights;
 #[cfg(feature = "neural-burn")]
 pub mod neural_burn;
+#[cfg(feature = "neural-burn")]
+pub mod neural_burn_ext;
+#[cfg(feature = "neural-burn")]
+pub mod neural_burn_io;
 #[cfg(feature = "neural-burn")]
 pub mod neural_codec;
 #[cfg(feature = "neural-burn")]
@@ -16,11 +21,16 @@ pub mod neural_runtime;
 pub mod neural_train;
 #[cfg(feature = "neural-burn")]
 pub mod neural_train_types;
+pub mod rich_obs;
 pub mod sigreg;
 #[cfg(feature = "neural-burn")]
 pub mod train_calib;
 #[cfg(feature = "neural-burn")]
+pub mod train_metrics;
+#[cfg(feature = "neural-burn")]
 pub mod train_rollout;
+#[cfg(feature = "neural-burn")]
+pub mod train_step;
 pub mod weights;
 pub mod world_model;
 
@@ -44,6 +54,11 @@ pub use embed::{
 pub use energy::{
     EnergyConfig, ExclusionBox, blend_prior_anchor, dist_box_padded, evaluate_energy,
     point_in_exclusion_padded,
+};
+pub use ext_weights::{JepaExtWeights, MlpHeadWeights, POLICY_ACTION_DIM, RF_ACTION_INPUT_DIM};
+pub use rich_obs::{
+    RICH_AUX_DIM, RICH_OBS_INPUT_DIM, RICH_PATCH_DIM, pack_obs_for_dim, pack_obs_rich_crafter,
+    pack_obs_rich_zendo,
 };
 pub use sigreg::{fit_feasibility_temperature, split_conformal_quantile_slice};
 pub use world_model::{EpsilonLevel, LatentStepPrediction, predict_step, splitmix64};

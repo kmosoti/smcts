@@ -1,18 +1,20 @@
 use crate::a2ui::BackjumpArc;
-use crate::a2ui_build::{build_symbolic_strata, emit_step_frame, zendo_env_model};
 use crate::config::{
     AblationConfig, BUDGET_LADDER, ControlMode, TargetAnchorMode, TaskKind, ZendoMaskMode,
+    ZendoPlannerMode,
 };
 use crate::core_loop::{
-    find_or_alloc_query_cell, handle_refutation_at_step, is_cell_blocked, parse_rollout_directive,
-    record_budget_timeout, sync_cell_lit,
+    find_or_alloc_query_cell_with_radius, handle_refutation_at_step, is_cell_blocked,
+    parse_rollout_directive, record_budget_timeout, sync_cell_lit,
 };
-use crate::features_zendo::{encode_zendo_history, zendo_history_goal_anchor};
+use crate::features_rich::{encode_zendo_obs_for_dim, zendo_history_goal_rich_obs};
+use crate::features_zendo::zendo_history_goal_anchor;
 use crate::live_emitter::LiveEmitter;
 use crate::neural_crafter_aux::{make_cegar_policy, make_conformal_schedule};
+use crate::neural_diag::emit_zendo_step_frame;
 use crate::neural_eval::{
-    NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
-    build_neural_latent_model, neural_cem_plan, push_cell_witness,
+    NeuralBackend, NeuralCemExtOpts, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
+    neural_cem_plan_ext, push_cell_witness,
 };
 use crate::schemas::{zendo_action_schemas, zendo_fluent_specs};
 use crate::telemetry::PilotRecord;
@@ -24,7 +26,7 @@ use smcts_core::provenance::AtomKind;
 use smcts_core::registers::PhaseKey;
 use smcts_core::types::{CellId, FluentId, Lit, Stage};
 use smcts_core::{Directive, Mode, Observation, SmctsCore};
-use smcts_jepa::{DOMAIN_ZENDO, NEURAL_LATENT_DIM, pack_obs_input};
+use smcts_jepa::{DOMAIN_ZENDO, RICH_OBS_INPUT_DIM, pack_obs_input};
 use smcts_verifier::{ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -68,7 +70,14 @@ pub fn run_neural_zendo(
     let _ = core.set_goal(vec![Lit::pos(goal_var)]);
     let fluents = zendo_fluent_specs();
     let schemas = zendo_action_schemas();
-    let mu_prior = ckpt.project_to_cell(&[0.0f32; NEURAL_LATENT_DIM]);
+    let mu_prior = ckpt.domain_mu_prior_cell(DOMAIN_ZENDO);
+    let cell_radius = if config.cegar_d_max() > 0 { 0.10 } else { 0.04 };
+    let ext_opts = NeuralCemExtOpts {
+        exact_enum: opts.zendo_planner == ZendoPlannerMode::Exact,
+        value_weight: opts.value_weight,
+        policy_weight: opts.policy_weight,
+        feas_log_weight: opts.feas_log_weight,
+    };
 
     let mut records = Vec::with_capacity(ladder.len());
     let mut symbolic_ns = 0u64;
@@ -99,16 +108,18 @@ pub fn run_neural_zendo(
             } else {
                 Vec::new()
             };
-            let z_neural = backend.encode_domain(
-                &pack_obs_input(&encode_zendo_history(&snap), &[]),
-                DOMAIN_ZENDO,
-                perf,
-            )?;
+            let obs_vec = encode_zendo_obs_for_dim(ckpt.arch.input_dim, &snap);
+            let z_neural = backend.encode_slice(&obs_vec, DOMAIN_ZENDO, perf)?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let goal_anchor = match opts.target_anchor {
                 TargetAnchorMode::Subgoal | TargetAnchorMode::Terminal => {
-                    let g_obs = pack_obs_input(&zendo_history_goal_anchor(&snap), &[]);
-                    let g_z = backend.encode_domain(&g_obs, DOMAIN_ZENDO, perf)?;
+                    let g_z = if ckpt.arch.input_dim == RICH_OBS_INPUT_DIM {
+                        let rich = zendo_history_goal_rich_obs(&snap);
+                        backend.encode_slice(&rich, DOMAIN_ZENDO, perf)?
+                    } else {
+                        let g_obs = pack_obs_input(&zendo_history_goal_anchor(&snap), &[]);
+                        backend.encode_domain(&g_obs, DOMAIN_ZENDO, perf)?
+                    };
                     ckpt.project_to_cell(&g_z)
                 }
                 TargetAnchorMode::Current => z_cell,
@@ -134,7 +145,13 @@ pub fn run_neural_zendo(
             if !eff_excl {
                 rctx.exclusions.clear();
             }
-            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, false);
+            let (q_cell, _) = find_or_alloc_query_cell_with_radius(
+                &mut core,
+                &mut registry,
+                &z_cell,
+                false,
+                cell_radius,
+            );
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
             let mask_buf = build_zendo_mask(opts.zendo_mask, &tried_moves, &all_rules, &consistent);
@@ -144,7 +161,7 @@ pub fn run_neural_zendo(
             let cem_seed = seed
                 .wrapping_mul(0x517c_c1b7)
                 .wrapping_add(u64::from(total_iters));
-            let cem_res = neural_cem_plan(
+            let cem_res = neural_cem_plan_ext(
                 &NeuralCemPlanInput {
                     backend,
                     ensemble,
@@ -166,6 +183,7 @@ pub fn run_neural_zendo(
                     horizon: 1,
                     seed: cem_seed,
                 },
+                &ext_opts,
                 perf,
             )?;
             predictor_evals += cem_res.evals;
@@ -250,7 +268,7 @@ pub fn run_neural_zendo(
                 if cell_blocked {
                     failed_attempts += 1;
                 }
-                push_cell_witness(&mut witnesses, q_cell.id, cem_res.best_cell, false);
+                push_cell_witness(&mut witnesses, q_cell.id, z_cell, false);
                 let cell_wits = witnesses.get(&q_cell.id).map_or(&[][..], Vec::as_slice);
                 let (mid, cut) = handle_refutation_at_step(
                     &mut core,
@@ -261,7 +279,7 @@ pub fn run_neural_zendo(
                     &aids,
                     viol_step,
                     &z_cell,
-                    &cem_res.best_cell,
+                    &z_cell,
                     cell_blocked,
                     policy,
                     cell_wits,
@@ -278,7 +296,15 @@ pub fn run_neural_zendo(
                 && total_iters % 4 == 1
             {
                 let cur_snap = env.snapshot();
-                let cl = build_neural_latent_model(
+                emit_zendo_step_frame(
+                    em,
+                    backend.name(),
+                    family,
+                    cfg_label,
+                    &cur_snap,
+                    &core,
+                    &registry,
+                    last_cut.clone(),
                     &z_neural,
                     &z_cell,
                     &mu_prior,
@@ -287,20 +313,6 @@ pub fn run_neural_zendo(
                     config,
                     margin,
                     ood_events,
-                );
-                emit_step_frame(
-                    Some(em),
-                    0,
-                    "neural_zendo_step",
-                    "ZendoBoard",
-                    zendo_env_model(&cur_snap),
-                    build_symbolic_strata(&core, &registry, last_cut.clone()),
-                    cl,
-                    format!("neural:{}/{family:?} {cfg_label}", backend.name()),
-                    cfg_label,
-                    0.0,
-                    cur_snap.solved,
-                    serde_json::json!({"step": cur_snap.step, "backend": backend.name()}),
                 );
             }
         }

@@ -1,5 +1,6 @@
 use smcts_harness::config::{AblationConfig, EnvKind, RunSpec, TaskKind};
 use smcts_harness::harvest::{parse_harvest_args_ext, run_harvest_with_rebalance};
+use smcts_harness::harvest_rich::{RichHarvestOptions, run_harvest_rich};
 use smcts_harness::neural_cli::{cmd_neural_pilot, cmd_train_jepa};
 use smcts_harness::pilot::{PilotOptions, run_pilot_with_options, run_single_with_spindle};
 use smcts_harness::report::{
@@ -252,8 +253,47 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_harvest(args: &[String]) -> Result<(), String> {
-    let (opts, rebalance) = parse_harvest_args_ext(args)?;
-    let manifest = run_harvest_with_rebalance(&opts, rebalance)?;
+    let mut base_args: Vec<String> = Vec::new();
+    let mut binary_fmt = false;
+    let mut contrastive = false;
+    let mut workers = 1usize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                let fmt = next_arg(args, &mut i, "--format")?;
+                match fmt.trim().to_ascii_lowercase().as_str() {
+                    "bin" | "binary" => binary_fmt = true,
+                    "jsonl" => binary_fmt = false,
+                    other => return Err(format!("invalid --format: {other} (expected bin|jsonl)")),
+                }
+            }
+            "--contrastive-negatives" => contrastive = true,
+            "--workers" => {
+                let w = next_arg(args, &mut i, "--workers")?;
+                workers = w.parse().map_err(|_| format!("invalid --workers: {w}"))?;
+            }
+            other => {
+                base_args.push(other.to_string());
+                if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                    i += 1;
+                    base_args.push(args[i].clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    let (opts, rebalance) = parse_harvest_args_ext(&base_args)?;
+    let manifest = if binary_fmt {
+        run_harvest_rich(&RichHarvestOptions {
+            base: opts,
+            curriculum_prefixes: rebalance,
+            contrastive_negatives: contrastive,
+            workers: workers.max(1),
+        })?
+    } else {
+        run_harvest_with_rebalance(&opts, rebalance)?
+    };
     let out = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
     println!("{out}");
     Ok(())
