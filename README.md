@@ -62,6 +62,7 @@ crates/
   smcts-harness/    # CLI (`smcts`), 9-config ablation matrix, JSONL telemetry, bootstrap report
 xtask/              # Pure-Rust CI, architecture DAG, LOC (<= 350), and trust-boundary checks
 docs/               # Theory synthesis, architecture specs, hypotheses, ADRs, g15 readiness
+spikes/             # Exploratory code in its own workspaces; never a dependency
 verification/       # Trust-boundary policy and the `set.mm` propositional fixture
 ```
 
@@ -73,6 +74,7 @@ verification/       # Trust-boundary policy and the `set.mm` propositional fixtu
 - [Preregistered Hypotheses and Ablations](docs/experiments/hypotheses.md)
 - [Phase 2 Architecture](docs/architecture/04-phase2-stratified-runtime.md), [Preregistration](docs/experiments/phase2-preregistration.md), and [Peer Review](docs/experiments/phase2-peer-review.md)
 - [Metamath Testbed: Contract, Gates, and Results](docs/experiments/phase2-metamath-testbed.md)
+- [Phase 2 Iteration Proposal](docs/experiments/phase2-iteration-proposal.md) (not adopted) and [Egg Incubation World: What Holds Up](docs/experiments/phase2-egg-corroboration.md)
 - [Citations](docs/evidence/citations.md)
 - [Linear Rebase and Frozen-Proof ADR](docs/adr/0001-linear-rebase-frozen-proof.md)
 - [Phase 0 Gray-Area Resolutions](docs/adr/0002-phase0-gray-areas.md)

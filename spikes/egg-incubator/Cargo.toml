@@ -1,0 +1,22 @@
+[package]
+name = "egg-incubator"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway spike: measures the claims behind the 'Egg' incubation world"
+
+# Own workspace on purpose: nothing here may leak into the smcts dependency graph.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+egglog = { version = "=3.0.0", default-features = false }
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+rand = "0.9"
+rand_chacha = "0.9"
+stateright = "=0.31.0"
+varisat = "=0.2.2"
+smcts-harness = { path = "../../crates/smcts-harness" }
+smcts-verifier = { path = "../../crates/smcts-verifier" }
