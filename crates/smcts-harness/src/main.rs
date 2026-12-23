@@ -1,6 +1,7 @@
 use smcts_harness::config::{AblationConfig, EnvKind, RunSpec, TaskKind};
 use smcts_harness::harvest::{parse_harvest_args_ext, run_harvest_with_rebalance};
 use smcts_harness::harvest_rich::{RichHarvestOptions, run_harvest_rich_with_dagger};
+use smcts_harness::metamath::cli::cmd_metamath;
 use smcts_harness::neural_cli::{cmd_neural_pilot, cmd_train_jepa};
 use smcts_harness::pilot::{PilotOptions, run_pilot_with_options, run_single_with_spindle};
 use smcts_harness::report::{
@@ -309,7 +310,7 @@ fn cmd_harvest(args: &[String]) -> Result<(), String> {
 fn run_cli() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let Some(sub) = args.get(1).map(String::as_str) else {
-        return Err("usage: smcts <run|pilot|report|watch|harvest> [options]".to_string());
+        return Err("usage: smcts <run|pilot|report|watch|harvest|train-jepa|neural-pilot|metamath> [options]".to_string());
     };
     let rest = &args[2..];
     match sub {
@@ -320,8 +321,9 @@ fn run_cli() -> Result<(), String> {
         "harvest" => cmd_harvest(rest),
         "train-jepa" => cmd_train_jepa(rest),
         "neural-pilot" => cmd_neural_pilot(rest),
+        "metamath" => cmd_metamath(rest),
         other => Err(format!(
-            "unknown subcommand `{other}`; expected run|pilot|report|watch|harvest|train-jepa|neural-pilot"
+            "unknown subcommand `{other}`; expected run|pilot|report|watch|harvest|train-jepa|neural-pilot|metamath"
         )),
     }
 }
