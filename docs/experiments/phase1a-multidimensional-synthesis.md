@@ -168,3 +168,37 @@ In `crates/smcts-harness/src/neural_eval.rs:137-155`, `neural_cem_plan` encodes 
 3. **Discrete `R-` conflict masking inside Zendo CEM.** Pass the solver's set of refuted Zendo rule indices (`ActionId(30..96)`) directly into `neural_cem_plan` as a hard probability mask over joint `(a0, a1)` slots, zeroing out refuted rules before sampling and renormalizing. That converts symbolic refutation (`R-`) from a post-hoc loop counter into immediate sample-space pruning, eliminating re-guesses and testing whether neural Zendo beats `RANDOM` (`73/192`) once freed from loops.
 4. **Two-sided per-domain variance floor and scale-invariant gate.** Whenever training a multi-domain or FiLM model, replace the one-sided upper hinge in `radial_chi_sq_tail_loss` with a **two-sided** radial/variance anchor computed **per `domain_id` slice** (never pooled across an imbalanced `94/6` batch) and gate model selection on `norm_mse = pred_mse / id_mse` plus per-domain `wAU`, not raw `val_pred_mse`.
 5. **Clean statistical reporting and energy isolation.** Filter `n_clusters == 0` placeholders out of `apply_holm_bonferroni` in `report.rs`, apply the `p_holm >= 0.05` downgrade uniformly across all non-`H0` hypotheses (not only `N1`–`N3`), separate the primary confirmatory family (`H1`, `H2`, `H4`, `N1`, `N2` at `b = 256`) from exploratory tables, and decouple `POTENTIAL_DENOISER` from `e_rep + 0.5 * goal_dist` in `neural_eval_score.rs:52-63` so potential shaping is tested cleanly without residual repulsion.
+
+## 7. Phase 1-A.2 Remediation Results & Sealed `500..547` Confirmation (`EXP-2026-12-23-012` – `014`)
+
+Executed under locked protocol `P1`–`P5` on strictly fresh seeds (`harvest: 30000..30543` with `copied_transitions == 0`, `dev: 400..447`, `sealed: 500..547`) across PR #40 (`660cc00927b7`), PR #41 (`2f884aa56430`), and PR #42 (`00f25227904c`). HF artifacts: [`kmosoti/smcts-datasets/phase1a-remediation`](https://huggingface.co/datasets/kmosoti/smcts-datasets/tree/6645d2dbd457b3baaa090fc7883a9f886a07a2e5/phase1a-remediation) and [`kmosoti/smcts-jepa/phase1a-remediation`](https://huggingface.co/kmosoti/smcts-jepa/tree/1aa4941d6a4913bcbdb89d74fc2ed63d95f6886d/phase1a-remediation).
+
+### Single-Factor 3-Seed Training Ladder (`EXP-2026-12-23-013`, `B0` Crafter Dev `400..447`)
+
+| Rung | Config (`H`, `noise`, `radial`) | `B0` Sum `/864` | Mean ± Std `/288` | Per-Task `[GW/WT/WP/SP/IP/SH]` | `c_wAU` | `c_mse` | `z_mse` |
+|---|---|---:|---:|---|---:|---:|---:|
+| `r0` | `1, 0.0, 0.0` | `139` | `46.33 ± 18.15` | `[65/63/9/1/0/1]` | `0.901 ± 0.071` | `0.367 ± 0.127` | `0.573 ± 0.016` |
+| `r1` | `5, 0.0, 0.0` | `16` | `5.33 ± 9.24` | `[16/0/0/0/0/0]` | `0.591 ± 0.140` | `0.962 ± 0.067` | `1.057 ± 0.138` |
+| `r2` | `1, 0.03, 0.0` | `132` | `44.00 ± 12.29` | `[64/62/6/0/0/0]` | `0.881 ± 0.040` | `0.401 ± 0.101` | `0.555 ± 0.021` |
+| **`r3`** | **`1, 0.0, 0.05`** | **`189`** | **`63.00 ± 5.57`** | **`[90/85/10/1/0/3]`** | **`0.936 ± 0.013`** | **`0.211 ± 0.021`** | **`0.515 ± 0.019`** |
+
+- **`EM-010`:** `r1` reached `100.0%` rollout-window coverage (`208,013/208,013`) yet exploded latent norms (`5,015.7`, `9.99`, `974,732.3`) without radial locking. `r3`'s two-sided per-domain radial lock kept norms at `7.76–8.11 ± 0.35–0.47`, boosting `B0` solves `+36%` and cutting 3-seed variance `>3×`. Selected **`CKPT_PRIMARY = r3_s2028`** (`combined_cal_norm_mse = 0.343253`, `sha256 = 08962b64…`).
+- **PR #42 harness fixes caught on dev `400..447` before touching `500..547`:** (1) `S2_EXCL` was wired to `B0` (`core_clauses = 0.0`); rewired to `A3` `R-` (`core_clauses = 33.45`); (2) `untrained_backend` ran on CPU under `--cuda`; moved to `NeuralBurnRuntime`; (3) `RefutedOnly` masked refuted `SubmitRule(25..91)` without masking tried `TestKoan(0..25)` probes, and `neural_zendo.rs` double-charged `failed_attempts += 1` on top of `env.step_count += 1`.
+
+### Clean Dev `400..447` (`S_WIN = B0` Locked) & One-Shot Sealed `500..547` (`EXP-2026-12-23-014`)
+
+| Domain & Arm (`b = 256`) | Dev `400..447` | Sealed `500..547` | Sealed Per-Task / Family | Sealed Mean Steps |
+|---|---:|---:|---|---:|
+| Crafter `B0` | `62/288` (`21.53%`) | `64/288` (`22.22%`) | `[30/29/5/0/0/0]` | `61.6` |
+| Crafter `A3` | `59/288` (`20.49%`) | **`68/288` (`23.61%`)** | `[32/30/5/0/0/1]` | `64.4` |
+| Crafter `S1_ANCHOR` / `S2_EXCL` / `S3_HINTS` | `65` / `62` / `63` | — | — | `65.4` / `66.8` / `65.6` |
+| Crafter `RANDOM_STEP` | `0/288` (`0.00%`) | `7/288` (`2.43%`) | `[4/3/0/0/0/0]` | `37.4` |
+| Crafter `B0_UNTRAINED` / `UNTRAINED` | `1` / `1` (`0.35%`) | `0` / `0` (`0.00%`) | `[0/0/0/0/0/0]` | `0.5` (`10,738` OOD/ep) |
+| Zendo `B0_MASKED` | **`166/192` (`86.46%`)** | **`166/192` (`86.46%`)** | `[43/38/45/40]` | `34.0` |
+| Zendo `A3_MASKED` | **`166/192` (`86.46%`)** | **`166/192` (`86.46%`)** | `[43/38/45/40]` | `33.9` |
+| Zendo `RANDOM_MASKED` | `129/192` (`67.19%`) | `137/192` (`71.35%`) | `[34/37/32/34]` | `43.2` |
+| Zendo `UNTRAINED_MASKED` | `107/192` (`55.73%`) | `107/192` (`55.73%`) | `[38/15/38/16]` | `42.7` |
+| Zendo `CLUE_RANDOM` (oracle-filter ceiling) | `192/192` (`100.0%`) | `192/192` (`100.0%`) | `[48/48/48/48]` | `16.1` |
+
+- **Sealed Zendo verdicts (`500..547`, `env == "zendo"`):** `B0_MASKED` and `A3_MASKED` beat `RANDOM_MASKED` (`+15.10 pp [+8.33, +21.88]`, `p_holm = 0.0125`, `w/l = 23/5`), `UNTRAINED_MASKED` (`+30.73 pp [+22.92, +38.54]`, `p_holm = 0.0125`, `w/l = 34/3`), and unmasked `B0`/`A3` (`+71.88/+74.48 pp`, `p_holm = 0.0125`, `w/l = 48/0`) — **`supported`**.
+- **Sealed Crafter verdicts (`500..547`, `env == "crafter"`):** `B0` beat `B0_UNTRAINED` (`+22.22 pp`, `p_holm = 0.0045`, `34/0`) and `RANDOM_STEP` (`+19.79 pp`, `p_holm = 0.0045`, `31/0`), and `A3` beat `UNTRAINED` (`+23.61 pp`, `p_holm = 0.0045`, `36/0`) — **`supported`**. `A3 vs B0` was `+1.39 pp [-3.47, +6.25]` (`p_holm = 1.0000`, `16/11`, **`inconclusive`**); `StonePickaxe` and `IronPickaxe` stayed `0/48`, motivating the gated Wave 4 (`Step 10`) `V(z, subgoal)` value critic.
