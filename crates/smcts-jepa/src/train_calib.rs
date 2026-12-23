@@ -1,6 +1,7 @@
 use crate::action_codec::{ZENDO_EXP_COUNT, encode_action_vec};
 use crate::checkpoint::{ACTION_DIM, JepaCheckpoint, NEURAL_LATENT_DIM};
 use crate::core_mode::{DOMAIN_CRAFTER, DOMAIN_ZENDO};
+use crate::input_noise::InputNoise;
 use crate::neural_burn::NeuralJepaModel;
 use crate::neural_train_types::RichTrainSample;
 use crate::sigreg::{fit_feasibility_temperature, split_conformal_quantile_slice};
@@ -231,7 +232,14 @@ pub fn eval_validation_full(
     while vpos < val.len() {
         let vend = (vpos + bs).min(val.len());
         let idxs: Vec<usize> = (vpos..vend).collect();
-        let obs = build_obs_tensor_rich(val, &idxs, input_dim, device, 0.0, &mut dummy_rng);
+        let obs = build_obs_tensor_rich(
+            val,
+            &idxs,
+            input_dim,
+            device,
+            InputNoise::NONE,
+            &mut dummy_rng,
+        );
         let act = build_act_tensor_rich(val, &idxs, val_domains, device);
         let mut next_flat = Vec::with_capacity(idxs.len() * input_dim);
         for &i in &idxs {

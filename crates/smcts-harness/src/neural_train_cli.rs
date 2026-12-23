@@ -13,6 +13,7 @@ pub struct TrainJepaArgs {
     pub seed: u64,
     pub rollout_horizon: usize,
     pub input_noise_std: f32,
+    pub input_noise_mix: f32,
     pub lambda_denoiser: f32,
     pub lambda_radial_tail: f32,
     pub progress_boost: f32,
@@ -53,6 +54,7 @@ impl Default for TrainJepaArgs {
             seed: 2026,
             rollout_horizon: 1,
             input_noise_std: 0.0,
+            input_noise_mix: 0.0,
             lambda_denoiser: 0.10,
             lambda_radial_tail: 0.05,
             progress_boost: 0.0,
@@ -107,6 +109,9 @@ pub fn parse_train_jepa_args(args: &[String]) -> Result<TrainJepaArgs, String> {
             }
             "--input-noise" => {
                 p.input_noise_std = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--input-noise-mix" => {
+                p.input_noise_mix = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
             }
             "--denoiser-weight" => {
                 p.lambda_denoiser = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
@@ -194,6 +199,7 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
     let opts = smcts_jepa::neural_train::Phase1aTrainOpts {
         rollout_horizon: p.rollout_horizon,
         input_noise_std: p.input_noise_std,
+        input_noise_mix: p.input_noise_mix,
         lambda_denoiser: p.lambda_denoiser,
         lambda_radial_tail: p.lambda_radial_tail,
         core_mode: p.core_mode,
