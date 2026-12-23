@@ -11,6 +11,11 @@ description = "Exploratory spike: a shared world with hidden laws, bodies, and m
 [lints.rust]
 unsafe_code = "forbid"
 
+[features]
+# The project's neural model in the pilot seat. Slow to build, so off by default.
+instinct = ["dep:smcts-jepa"]
+
 [dependencies]
 rand = "0.9"
 rand_chacha = "0.9"
+smcts-jepa = { path = "../../crates/smcts-jepa", features = ["neural-burn"], optional = true }

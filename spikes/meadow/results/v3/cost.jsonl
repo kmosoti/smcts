@@ -1,0 +1,7 @@
+{"exp":"cost","side":9,"regions":1,"bodies":4,"us_per_agent_turn":1.03,"seconds_per_world":0.00}
+{"exp":"cost","side":33,"regions":1,"bodies":54,"us_per_agent_turn":1.30,"seconds_per_world":0.00}
+{"exp":"cost","side":65,"regions":1,"bodies":209,"us_per_agent_turn":1.33,"seconds_per_world":0.02}
+{"exp":"cost","side":129,"regions":1,"bodies":822,"us_per_agent_turn":1.62,"seconds_per_world":0.08}
+{"exp":"cost","side":257,"regions":1,"bodies":3262,"us_per_agent_turn":2.13,"seconds_per_world":0.42}
+{"exp":"cost","side":65,"regions":9,"bodies":209,"us_per_agent_turn":3.43,"seconds_per_world":0.04}
+{"exp":"cost","side":129,"regions":25,"bodies":822,"us_per_agent_turn":5.76,"seconds_per_world":0.28}

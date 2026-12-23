@@ -1,8 +1,7 @@
 //! Generations of trait sets under different pay. Every trait set plays every seat.
 
-use crate::game::Game;
 use crate::mind::{Law, Mind, Traits, all_laws};
-use crate::{Dial, TURNS, VETERAN_KINDS, experienced, mean, shuffled_kinds};
+use crate::{Dial, TURNS, VETERAN_KINDS, experienced, mean, shuffled_kinds, small};
 use rand::Rng;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
@@ -12,11 +11,11 @@ const POPULATION: usize = 40;
 const GENERATIONS: usize = 40;
 /// Times each trait set sits in each half of the table per generation.
 const TABLES: usize = 10;
-const RUNS: u64 = 12;
+pub const RUNS: u64 = 12;
 const THREADS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pay {
+pub enum Pay {
     /// Food only.
     Food,
     /// Veterans also earn their own newcomers' exam gain.
@@ -42,9 +41,9 @@ fn play(pop: &[Traits], seats: [usize; 4], laws: &[Law], dial: Dial, rng: &mut C
         })
         .collect();
     let before = minds[0].exam(law, dial.proper) + minds[1].exam(law, dial.proper);
-    let mut g = Game::new(laws, law, minds, dial.channels(true, true), rng);
+    let mut g = small(laws, law, minds, dial.channels(true, true), rng);
     g.play(TURNS, rng);
-    let after = g.bodies[0].mind.exam(law, dial.proper) + g.bodies[1].mind.exam(law, dial.proper);
+    let after = g.bodies[0].exam(&g.truth, dial.proper) + g.bodies[1].exam(&g.truth, dial.proper);
     let food = [0, 1, 2, 3].map(|i| f64::from(g.bodies[i].food));
     Table { seats, food, gain: (after - before) / 2.0 }
 }
@@ -96,8 +95,9 @@ fn generation(
     (next, mean(&tables.iter().map(|t| t.gain).collect::<Vec<_>>()))
 }
 
-/// Average traits and newcomer exam gain over the last ten generations of one run.
-fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial, tuition: f64) -> [f64; 10] {
+/// Average traits and newcomer exam gain over the last ten generations of one run, and the final
+/// population.
+pub fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial, tuition: f64) -> ([f64; 10], Vec<Traits>) {
     let mut rng = ChaCha8Rng::seed_from_u64(dial.seed + seed);
     let mut pop: Vec<Traits> = (0..POPULATION).map(|_| Traits::random(&mut rng)).collect();
     let mut sums = [0.0; 10];
@@ -125,7 +125,7 @@ fn run(pay: Pay, seed: u64, laws: &[Law], dial: Dial, tuition: f64) -> [f64; 10]
         }
         pop = next;
     }
-    sums
+    (sums, pop)
 }
 
 /// `tuition` is the pay for a full point of average exam gain (0 to 1).
@@ -137,7 +137,7 @@ pub fn report(dial: Dial, tuition: f64) {
         let rows: Vec<[f64; 10]> = std::thread::scope(|s| {
             let jobs: Vec<_> = seeds
                 .chunks((RUNS as usize).div_ceil(THREADS))
-                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws, dial, tuition)).collect::<Vec<_>>()))
+                .map(|c| s.spawn(|| c.iter().map(|&r| run(pay, r, &laws, dial, tuition).0).collect::<Vec<_>>()))
                 .collect();
             jobs.into_iter().flat_map(|j| j.join().expect("worker finishes")).collect()
         });
