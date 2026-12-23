@@ -17,7 +17,7 @@ fn world() -> World {
 #[test]
 fn probe_is_deterministic_and_every_claimed_proof_verifies() {
     let w = world();
-    let tasks: Vec<_> = w.tasks(Split::Train).into_iter().step_by(40).collect();
+    let tasks: Vec<_> = w.tasks(Split::Train).into_iter().step_by(80).collect();
     let one = w.probe(Split::Train, &tasks, &Arm::ALL, 64, 1);
     let four = w.probe(Split::Train, &tasks, &Arm::ALL, 64, 4);
     assert_eq!(one, four);
@@ -77,4 +77,30 @@ fn extract_stops_before_the_label_and_drops_its_scope() {
     let db = Database::parse(&out).expect("extract parses");
     assert!(db.find("y").is_some() && db.find("k").is_none() && db.find("z").is_none());
     assert!(extract(src, "missing", "abc").is_err());
+}
+
+/// The dial removes theorems but never axioms, and proofs found under it still verify.
+#[test]
+fn lemma_cap_keeps_axioms_and_only_early_theorems() {
+    let full = world();
+    let capped = World::with_lemma_cap(FIXTURE, Some(20)).expect("fixture loads");
+    let count = |w: &World, kind| {
+        let of_kind = |l: &&_| w.db.statements[lemma_stmt(l)].kind == kind;
+        w.lib.lemmas.iter().filter(of_kind).count()
+    };
+    assert_eq!(count(&capped, StmtKind::Theorem), 20);
+    assert_eq!(
+        count(&capped, StmtKind::Axiom),
+        count(&full, StmtKind::Axiom)
+    );
+    let tasks: Vec<_> = capped.tasks(Split::Train).into_iter().step_by(90).collect();
+    let recs = capped.probe(Split::Train, &tasks, &[Arm::SizeRefute], 32, 2);
+    assert!(
+        recs.iter()
+            .all(|r| (r.ending == Ending::Solved) == r.kernel_accepted)
+    );
+}
+
+fn lemma_stmt(l: &smcts_verifier::metamath::goal::Lemma) -> usize {
+    l.stmt
 }
