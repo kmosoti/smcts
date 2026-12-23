@@ -1,8 +1,7 @@
 use crate::a2ui::BackjumpArc;
 use crate::config::{AblationConfig, ControlMode, ExecMode};
 use crate::core_loop::{
-    find_or_alloc_query_cell_with_radius, is_cell_blocked, parse_rollout_directive,
-    record_budget_timeout,
+    find_or_alloc_query_cell_with_radius, parse_rollout_directive, record_budget_timeout,
 };
 use crate::crafter_plan::next_subgoal;
 use crate::features_rich::{crafter_highest_milestone, encode_crafter_obs_for_dim};
@@ -67,7 +66,8 @@ pub fn run_neural_crafter_with_diag(
     } else {
         opts.cem_horizon
     };
-    let cell_radius = if config.cegar_d_max() > 0 { 0.10 } else { 0.04 };
+    let cell_radius = if config.cegar_d_max() > 0 { 0.25 } else { 0.12 };
+    let allow_unit_root = config.cegar_d_max() > 0;
     let ext_opts = NeuralCemExtOpts {
         exact_enum: false,
         value_weight: opts.value_weight,
@@ -113,7 +113,7 @@ pub fn run_neural_crafter_with_diag(
             let z_neural = backend.encode_slice(&obs_vec, DOMAIN_CRAFTER, perf)?;
             let z_cell = ckpt.project_to_cell(&z_neural);
             let subgoal = next_subgoal(&snap);
-            let goal_anchor = resolve_crafter_anchor(
+            let goal_anchor_opt = resolve_crafter_anchor(
                 backend,
                 &snap,
                 subgoal,
@@ -128,16 +128,8 @@ pub fn run_neural_crafter_with_diag(
             } else {
                 0.0
             };
-            let hkey = (
-                subgoal_fluent_id(subgoal).0 as u8,
-                snap.player_x,
-                snap.player_y,
-                snap.inventory.wood.min(4),
-                snap.tables_placed.min(1) as u8,
-                snap.inventory.wood_pickaxe.min(1),
-                snap.inventory.stone.min(4),
-            );
             let skey = crafter_state_key(&snap);
+            let hkey = (subgoal_fluent_id(subgoal).0 as u8, skey);
             let mask_opt = if eff_excl && opts.control_mode != ControlMode::Oracle {
                 let m = crafter_allowed_mask(&refuted_actions, skey);
                 if m.is_some() {
@@ -162,13 +154,6 @@ pub fn run_neural_crafter_with_diag(
             if !eff_excl {
                 rctx.exclusions.clear();
             }
-            let (q_cell, _) = find_or_alloc_query_cell_with_radius(
-                &mut core,
-                &mut registry,
-                &z_cell,
-                false,
-                cell_radius,
-            );
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
             let cem_seed = seed
@@ -181,7 +166,11 @@ pub fn run_neural_crafter_with_diag(
                     domain_id: DOMAIN_CRAFTER,
                     z_curr: &z_neural,
                     mu_prior: &mu_prior,
-                    goal_anchor: eff_anchor.then_some(&goal_anchor),
+                    goal_anchor: if eff_anchor {
+                        goal_anchor_opt.as_ref()
+                    } else {
+                        None
+                    },
                     exclusions: &rctx.exclusions,
                     cfg: config,
                     conformal_r: excl_margin,
@@ -205,14 +194,21 @@ pub fn run_neural_crafter_with_diag(
             ood_events += cem_res.ood_hits;
             pending_mid_lit = None;
 
-            let cell_blocked =
-                eff_excl && is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
+            let t_cell = Instant::now();
+            let (q_cell, _) = find_or_alloc_query_cell_with_radius(
+                &mut core,
+                &mut registry,
+                &cem_res.best_cell,
+                allow_unit_root,
+                cell_radius,
+            );
+            symbolic_ns += t_cell.elapsed().as_nanos() as u64;
             let mut candidate = select_crafter_candidate(
                 &env,
                 subgoal,
                 &cem_res.actions,
                 opts.control_mode.allow_oracle_fallback(),
-                cell_blocked,
+                false,
                 cem_res.disagreement_stop,
             );
             if opts.control_mode == ControlMode::RandomStep
@@ -274,14 +270,14 @@ pub fn run_neural_crafter_with_diag(
                 st,
                 sg_var,
                 goal_var,
-                &z_cell,
+                &cem_res.best_cell,
                 hkey,
                 skey,
                 config,
                 policy,
                 opts.exec_mode,
                 eff_excl,
-                cell_blocked,
+                false,
                 rung_budget,
             )?;
 

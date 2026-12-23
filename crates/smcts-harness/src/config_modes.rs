@@ -47,6 +47,7 @@ pub enum TargetAnchorMode {
     Subgoal,
     Terminal,
     Current,
+    None,
 }
 
 impl TargetAnchorMode {
@@ -56,6 +57,7 @@ impl TargetAnchorMode {
             "subgoal" | "target" => Some(Self::Subgoal),
             "terminal" | "goal" => Some(Self::Terminal),
             "current" | "self" => Some(Self::Current),
+            "none" | "off" => Some(Self::None),
             _ => None,
         }
     }

@@ -204,10 +204,12 @@ pub fn handle_refutation_at_step(
                 };
                 let has_pos = wits.iter().any(|(_, ok)| *ok);
                 let neg_cnt = wits.iter().filter(|(_, ok)| !*ok).count();
-                let defer_ban = exactness == Exactness::Budget(0)
-                    && q_cell.depth < config.cegar_d_max()
-                    && has_pos
-                    && neg_cnt < policy.min_neg_witnesses.max(2).saturating_add(2);
+                let min_neg = policy.min_neg_witnesses.max(2);
+                let committed_pos = core.provenance().eval_lit(c_lit) == Some(true);
+                let defer_ban = committed_pos
+                    || (q_cell.depth < config.cegar_d_max()
+                        && ((has_pos && exactness == Exactness::Budget(0))
+                            || (!has_pos && neg_cnt < min_neg)));
                 let _ = core.step(Observation::RefinedCells {
                     parent_cell: cell_id,
                     child_cells: Vec::new(),

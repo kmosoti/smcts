@@ -16,6 +16,7 @@ pub struct TrainJepaArgs {
     pub lambda_denoiser: f32,
     pub lambda_radial_tail: f32,
     pub progress_boost: f32,
+    pub policy_rare_boost: f32,
     pub domain_filter: DomainFilter,
     pub core_mode: CoreMode,
     pub train_seeds: usize,
@@ -55,6 +56,7 @@ impl Default for TrainJepaArgs {
             lambda_denoiser: 0.10,
             lambda_radial_tail: 0.05,
             progress_boost: 0.0,
+            policy_rare_boost: 0.0,
             domain_filter: DomainFilter::All,
             core_mode: CoreMode::Isolated,
             train_seeds: 80,
@@ -118,6 +120,13 @@ pub fn parse_train_jepa_args(args: &[String]) -> Result<TrainJepaArgs, String> {
                     return Err(format!("invalid --progress-boost: {val}"));
                 }
                 p.progress_boost = val;
+            }
+            "--policy-rare-boost" => {
+                let val: f32 = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+                if !val.is_finite() || val < 0.0 {
+                    return Err(format!("invalid --policy-rare-boost: {val}"));
+                }
+                p.policy_rare_boost = val;
             }
             "--domain-filter" => {
                 let v = next_v(&mut i)?;
@@ -189,6 +198,7 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
         lambda_radial_tail: p.lambda_radial_tail,
         core_mode: p.core_mode,
         progress_boost: p.progress_boost,
+        policy_rare_boost: p.policy_rare_boost,
         domain_filter: p.domain_filter,
     };
     if p.harvest_if_missing && !p.data_dir.join("manifest.json").exists() {

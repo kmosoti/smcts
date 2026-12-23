@@ -80,12 +80,9 @@ pub fn run_neural_zendo(
     };
 
     let mut records = Vec::with_capacity(ladder.len());
-    let mut symbolic_ns = 0u64;
-    let mut predictor_evals = 0usize;
-    let mut verifier_calls = 0usize;
-    let mut ood_events = 0usize;
-    let mut total_iters = 0u32;
-    let mut failed_attempts = 0u32;
+    let (mut symbolic_ns, mut predictor_evals, mut verifier_calls, mut ood_events) =
+        (0u64, 0usize, 0usize, 0usize);
+    let (mut total_iters, mut failed_attempts) = (0u32, 0u32);
     let mut pending_mid_lit: Option<Lit> = None;
     let mut last_cut: Option<BackjumpArc> = None;
     let mut last_encoded_stage: Option<Stage> = None;
@@ -111,7 +108,7 @@ pub fn run_neural_zendo(
             let obs_vec = encode_zendo_obs_for_dim(ckpt.arch.input_dim, &snap);
             let z_neural = backend.encode_slice(&obs_vec, DOMAIN_ZENDO, perf)?;
             let z_cell = ckpt.project_to_cell(&z_neural);
-            let goal_anchor = match opts.target_anchor {
+            let goal_anchor_opt = match opts.target_anchor {
                 TargetAnchorMode::Subgoal | TargetAnchorMode::Terminal => {
                     let g_z = if ckpt.arch.input_dim == RICH_OBS_INPUT_DIM {
                         let rich = zendo_history_goal_rich_obs(&snap);
@@ -120,9 +117,10 @@ pub fn run_neural_zendo(
                         let g_obs = pack_obs_input(&zendo_history_goal_anchor(&snap), &[]);
                         backend.encode_domain(&g_obs, DOMAIN_ZENDO, perf)?
                     };
-                    ckpt.project_to_cell(&g_z)
+                    Some(ckpt.project_to_cell(&g_z))
                 }
-                TargetAnchorMode::Current => z_cell,
+                TargetAnchorMode::Current => Some(z_cell),
+                TargetAnchorMode::None => None,
             };
             let margin = sched.radius_for_budget(rung_budget);
             let excl_margin = if eff_excl {
@@ -168,7 +166,11 @@ pub fn run_neural_zendo(
                     domain_id: DOMAIN_ZENDO,
                     z_curr: &z_neural,
                     mu_prior: &mu_prior,
-                    goal_anchor: eff_anchor.then_some(&goal_anchor),
+                    goal_anchor: if eff_anchor {
+                        goal_anchor_opt.as_ref()
+                    } else {
+                        None
+                    },
                     exclusions: &rctx.exclusions,
                     cfg: config,
                     conformal_r: excl_margin,

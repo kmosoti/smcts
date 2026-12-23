@@ -12,6 +12,7 @@ pub mod features_zendo;
 pub mod features_zendo_rich;
 pub mod harvest;
 pub mod harvest_bin;
+pub mod harvest_dagger;
 pub mod harvest_env;
 pub mod harvest_rich;
 pub mod harvest_rich_crafter;

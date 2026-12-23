@@ -1,6 +1,6 @@
 use crate::action_codec::{ZENDO_EXP_COUNT, encode_action_vec};
 use crate::checkpoint::{ACTION_DIM, NEURAL_LATENT_DIM};
-use crate::core_mode::{DOMAIN_ZENDO, compute_step_sample_weight};
+use crate::core_mode::{DOMAIN_ZENDO, compute_step_sample_weight, policy_rare_weight};
 use crate::ext_weights::POLICY_ACTION_DIM;
 use crate::neural_burn::NeuralJepaModel;
 use crate::neural_loss::radial_chi_sq_tail_loss;
@@ -40,6 +40,7 @@ pub fn build_batch_rich(
     device: &Device,
     noise_std: f32,
     progress_boost: f32,
+    policy_rare_boost: f32,
     neg_feas_weight: f32,
     rng: &mut u64,
 ) -> TrainBatch {
@@ -85,11 +86,25 @@ pub fn build_batch_rich(
         weights.push(base_w);
         mc_ret.push(s.mc_return);
         next_mc.push(s.next_mc_return);
-        val_mask.push(if s.has_value_target { 1.0 } else { 0.0 });
+        let vw = if s.has_value_target {
+            if policy_rare_boost.is_finite() && policy_rare_boost > 0.0 {
+                1.0 + 0.5 * policy_rare_boost * s.progress.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
+        val_mask.push(vw);
         if let Some(ta) = s.teacher_action {
             let slot = ta % POLICY_ACTION_DIM;
             pol_oh[row * POLICY_ACTION_DIM + slot] = 1.0;
-            pol_mask.push(1.0);
+            pol_mask.push(policy_rare_weight(
+                d,
+                ta,
+                s.delta_progress,
+                policy_rare_boost,
+            ));
         } else {
             pol_mask.push(0.0);
         }
