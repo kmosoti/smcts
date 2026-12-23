@@ -1,4 +1,5 @@
 pub mod crafter;
+pub mod metamath;
 pub mod zendo;
 
 pub use crafter::{
