@@ -14,18 +14,18 @@ use smcts_jepa::neural_train::train_and_calibrate_rich;
 use smcts_jepa::neural_train_types::{NeuralTrainConfig, Phase1aTrainOpts, Phase1bTrainOpts, RichTrainSample};
 use smcts_jepa::{DOMAIN_CRAFTER, JepaCheckpoint, RICH_OBS_INPUT_DIM};
 
-const VIEW: usize = RICH_OBS_INPUT_DIM;
-const TURNS: usize = 60;
+pub const VIEW: usize = RICH_OBS_INPUT_DIM;
+pub const TURNS: usize = 60;
 const FOG: f32 = 0.5;
 const TRAIN_SEED: u64 = 600_000;
 const EVAL_SEED: u64 = 700_000;
-const EAT: usize = 4;
-const TALK: usize = 5;
-const WAIT: usize = 6;
+pub const EAT: usize = 4;
+pub const TALK: usize = 5;
+pub const WAIT: usize = 6;
 
 /// 7 x 7 tiles centred on `who`, four channels each, then four summary values. Nothing here
 /// depends on the size of the map.
-fn view(g: &Game, who: usize) -> [f32; VIEW] {
+pub fn view(g: &Game, who: usize) -> [f32; VIEW] {
     let me = &g.bodies[who];
     let mut v = [0.0; VIEW];
     let mut at = 0;
@@ -50,7 +50,7 @@ fn view(g: &Game, who: usize) -> [f32; VIEW] {
     v
 }
 
-fn slot(act: Act) -> usize {
+pub fn slot(act: Act) -> usize {
     match act {
         Act::Step(s) => STEPS.iter().position(|x| *x == s).unwrap_or(WAIT),
         Act::Eat => EAT,
@@ -60,7 +60,7 @@ fn slot(act: Act) -> usize {
 }
 
 /// The act for a slot, or `None` when it cannot be done here.
-fn act_for(g: &Game, who: usize, slot: usize, rng: &mut ChaCha8Rng) -> Option<Act> {
+pub fn act_for(g: &Game, who: usize, slot: usize, rng: &mut ChaCha8Rng) -> Option<Act> {
     let at = g.bodies[who].at;
     match slot {
         EAT => g.herb_at(at).map(|_| Act::Eat),
@@ -74,23 +74,50 @@ fn teacher_traits(dial: Dial) -> Traits {
     Traits { mark: 1.0, ..plain(dial.rules) }
 }
 
-fn trial(dial: Dial, side: i32) -> Trial {
+pub fn trial(dial: Dial, side: i32) -> Trial {
     let t = teacher_traits(dial);
     let map = Map::scaled(side, 1);
     Trial { map, company: Company::Veterans(t), channels: dial.channels(true, true), newcomer: t, turns: TURNS }
 }
 
 #[derive(Clone)]
-struct Lessons {
-    samples: Vec<RichTrainSample>,
+pub struct Lessons {
+    pub samples: Vec<RichTrainSample>,
     /// Episode, step, domain.
-    meta: Vec<(u64, u16, u8)>,
-    seeds: Vec<u64>,
+    pub meta: Vec<(u64, u16, u8)>,
+    pub seeds: Vec<u64>,
 }
+
+/// Passes over the lessons in a full training.
+pub const EPOCHS: usize = 8;
 
 /// Records the hand-made player. One turn in five is played at random, so that lessons cover
 /// places it would not go, but the answer taught is always what it would have done.
-fn lessons(dial: Dial, laws: &[Law], first: u64, worlds: u64) -> Lessons {
+pub fn lessons(dial: Dial, laws: &[Law], first: u64, worlds: u64) -> Lessons {
+    lessons_of(Oddity::None, dial, laws, first, worlds)
+}
+
+/// What is odd about an episode. One input, otherwise always 1, says which it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Oddity {
+    None,
+    /// Steps go the opposite way: strange, but learnable.
+    Mirrored,
+    /// The wall channel of every outcome is random: never learnable.
+    Static,
+}
+
+impl Oddity {
+    fn sign(self) -> f32 {
+        match self {
+            Self::None => 1.0,
+            Self::Mirrored => -1.0,
+            Self::Static => 3.0,
+        }
+    }
+}
+
+pub fn lessons_of(oddity: Oddity, dial: Dial, laws: &[Law], first: u64, worlds: u64) -> Lessons {
     let mut out = Lessons { samples: Vec::new(), meta: Vec::new(), seeds: Vec::new() };
     for w in first..first + worlds {
         let mut rng = ChaCha8Rng::seed_from_u64(w);
@@ -100,12 +127,21 @@ fn lessons(dial: Dial, laws: &[Law], first: u64, worlds: u64) -> Lessons {
         let mut steps = vec![0u16; g.bodies.len()];
         for _ in 0..TURNS {
             g.round_by(&mut rng, &mut |g, who, rng| {
-                let (now, b) = (view(g, who), &g.bodies[who]);
+                let (mut now, b) = (view(g, who), &g.bodies[who]);
+                now[VIEW - 1] = oddity.sign();
                 let exam = b.exam(&g.truth, true) as f32;
                 if let Some((mut s, food, deaths)) = open[who].take() {
                     s.reward = b.food as f32 - food - (b.deaths - deaths) as f32;
                     s.delta_progress = exam - s.progress;
                     s.next_obs = now.to_vec();
+                    if oddity == Oddity::Static {
+                        s.next_obs
+                            .iter_mut()
+                            .skip(3)
+                            .step_by(4)
+                            .take(49)
+                            .for_each(|x| *x = f32::from(u8::from(rng.random_bool(0.5))));
+                    }
                     out.samples.push(s);
                     out.meta.push((w * 100 + who as u64, steps[who], DOMAIN_CRAFTER));
                     out.seeds.push(w);
@@ -130,10 +166,14 @@ fn lessons(dial: Dial, laws: &[Law], first: u64, worlds: u64) -> Lessons {
                     mc_return: 0.0,
                     next_mc_return: 0.0,
                     has_value_target: false,
-                    teacher_action: Some(slot(best)),
+                    // Odd episodes teach what happens, not what to do.
+                    teacher_action: (oddity == Oddity::None).then(|| slot(best)),
                 };
                 open[who] = Some((sample, b.food as f32, b.deaths));
-                act.unwrap_or(Act::Wait)
+                match act {
+                    Some(Act::Step((x, y))) if oddity == Oddity::Mirrored => Act::Step((-x, -y)),
+                    act => act.unwrap_or(Act::Wait),
+                }
             });
         }
     }
@@ -163,9 +203,9 @@ fn add_copies(l: &Lessons, seed: u64, most: f32) -> Lessons {
     out
 }
 
-fn train([fit, val, cal]: &[Lessons; 3], seed: u64, noise: f32) -> JepaCheckpoint {
+pub fn train([fit, val, cal]: &[Lessons; 3], seed: u64, noise: f32, epochs: usize) -> JepaCheckpoint {
     let cfg = NeuralTrainConfig {
-        epochs: 8,
+        epochs,
         batch_size: 256,
         hidden_dim: 192,
         lambda_rf: 0.2,
@@ -216,7 +256,7 @@ enum Pilot<'a> {
 }
 
 /// One slot drawn from the policy, over the slots in `open`.
-fn draw(logits: &[f32], open: &[bool; MOVES], greedy: bool, rng: &mut ChaCha8Rng) -> usize {
+pub fn draw(logits: &[f32], open: &[bool; MOVES], greedy: bool, rng: &mut ChaCha8Rng) -> usize {
     let top = (0..MOVES).filter(|&i| open[i]).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap_or(WAIT);
     if greedy {
         return top;
@@ -331,7 +371,7 @@ pub fn report(dial: Dial) {
         std::thread::scope(|s| {
             let jobs = [0.0, FOG].map(|noise| {
                 s.spawn(move || {
-                    let ckpt = train(&courses(dial, laws, seed), seed, noise);
+                    let ckpt = train(&courses(dial, laws, seed), seed, noise, EPOCHS);
                     let name = if noise > 0.0 { "noise_trained" } else { "clean_trained" };
                     // One runtime per thread.
                     let run = |side: i32, worlds: u64, fog: f32, rulebook: bool, greedy: bool| {
@@ -399,7 +439,7 @@ pub fn denoise(dial: Dial) {
                 [0.0, FOG].map(|most| {
                     let mut c = base.clone();
                     c[0] = add_copies(&base[0], TRAIN_SEED + seed, most);
-                    let net = &NeuralBurnRuntime::from_checkpoint(&train(&c, seed, 0.0), false)
+                    let net = &NeuralBurnRuntime::from_checkpoint(&train(&c, seed, 0.0, EPOCHS), false)
                         .expect("own checkpoint loads");
                     FOGS.map(|fog| {
                         [false, true]

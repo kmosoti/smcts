@@ -3,6 +3,8 @@
 
 mod act;
 mod game;
+#[cfg(feature = "instinct")]
+mod gauge;
 #[cfg(test)]
 mod guards;
 #[cfg(feature = "instinct")]
@@ -342,6 +344,8 @@ fn main() {
         Some("instinct") => instinct::report(dial),
         #[cfg(feature = "instinct")]
         Some("denoise") => instinct::denoise(dial),
+        #[cfg(feature = "instinct")]
+        Some("gauge") => gauge::report(dial),
         _ => {
             eprintln!(
                 "usage: meadow <gates|selection|deafened|tune|watch|outsider|scale|cost> [identify] [rules] [talk] [seed] [tuition] [proper]"

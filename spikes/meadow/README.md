@@ -16,6 +16,7 @@ cargo run --release --locked -- outsider 1 2 1 300000 960 1     # catches privat
 # The project's neural model as the player. Slow first build.
 cargo run --release --locked --features instinct -- instinct 1 2 1 0 60 1
 cargo run --release --locked --features instinct -- denoise 1 2 1 0 60 1
+cargo run --release --locked --features instinct -- gauge 1 2 1 0 60 1      # is the noise reading a true gauge of understanding
 cargo test --release --locked                                   # discoveries and recorded results
 ```
 
