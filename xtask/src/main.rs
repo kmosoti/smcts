@@ -1,4 +1,5 @@
 mod arch;
+mod discoveries;
 mod ledger;
 mod ledger_git;
 mod soak;
@@ -28,6 +29,7 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("arch") => arch::run(&root),
         Some("ledger-check") => ledger::run(&root, flag_value(&args, "--base")),
+        Some("discoveries") => discoveries::run(&root, flag_value(&args, "--base")),
         Some("check-trust-boundary") => trust_boundary::run(&root, flag_value(&args, "--base")),
         Some("verify-slice") => {
             arch::run(&root)?;
@@ -38,10 +40,11 @@ fn run() -> Result<(), String> {
         Some("policy") => verify::run_policy(&root),
         Some("test") => verify::run_test(&root),
         Some("neural") => verify::run_neural(&root),
+        Some("world") => verify::run_world(&root),
         Some("ci") => verify::run_ci(&root),
         Some("soak") => soak::run(&root),
         _ => Err(
-            "usage: xtask <arch|ledger-check|check-trust-boundary|verify-slice|verify|policy|test|neural|ci|soak>"
+            "usage: xtask <arch|ledger-check|discoveries|check-trust-boundary|verify-slice|verify|policy|test|neural|world|ci|soak>"
                 .to_string(),
         ),
     }
