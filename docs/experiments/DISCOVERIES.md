@@ -15,7 +15,7 @@ What we have learned, where the evidence is, and which test fails if a change un
 | D3 | Refuted Zendo guesses must not be paid for twice | [Phase 1-B findings](phase1b-findings.md) | `crates/smcts-harness/tests/zendo_codec_replay.rs::masked_zendo_never_double_charges_refuted_submissions` |
 | D4 | Training data must not leak the answer: harvest and evaluation see the same inputs | [Phase 1-A synthesis](phase1a-multidimensional-synthesis.md) | `crates/smcts-harness/tests/zendo_codec_replay.rs::zendo_harvest_replays_identically_through_eval_policy_and_has_no_oracle_leak` |
 | D5 | Only 0.39% of Crafter moves are rejected, so refutation cannot close the Crafter gap | [iteration proposal](phase2-iteration-proposal.md) | none: needs the trained checkpoint and a full Crafter run |
-| D6 | The checkpoint's "denoiser" predicts its own error. It was trained with no input noise | [Meadow](phase2-meadow-world.md) | none: a fact about one checkpoint, not a behaviour to preserve |
+| D6 | The "denoiser" head is a gauge of understanding: it predicts the model's own error, so less noise means more understood. The planner currently uses it to avoid what it does not understand | [Meadow](phase2-meadow-world.md) | none: whether the gauge is accurate is being tested |
 
 ## Proof search
 
