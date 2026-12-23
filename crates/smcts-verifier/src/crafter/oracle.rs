@@ -141,7 +141,11 @@ impl CrafterEnv {
             return 100;
         }
         match self.config.task {
+            CrafterTask::GatherWood => self.inventory.wood.min(2) * 45,
             CrafterTask::WoodTable => self.inventory.wood.min(2) * 40,
+            CrafterTask::WoodPickaxe => {
+                self.inventory.wood.min(3) * 15 + if self.tables_placed > 0 { 45 } else { 0 }
+            }
             CrafterTask::StonePickaxe => {
                 let mut s = 0u8;
                 if self.tables_placed > 0 {

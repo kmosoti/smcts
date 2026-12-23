@@ -1,16 +1,22 @@
+use crate::action_codec::encode_action_vec;
 use crate::checkpoint::{ACTION_DIM, JepaCheckpoint, NEURAL_LATENT_DIM, OBS_INPUT_DIM};
+use crate::core_mode::{DOMAIN_CRAFTER, DOMAIN_ZENDO};
 use crate::neural_burn::NeuralJepaModel;
 use crate::neural_train::TrainSample;
 use crate::sigreg::{fit_feasibility_temperature, split_conformal_quantile_slice};
 use crate::train_rollout::{build_act_tensor, build_obs_tensor};
 use burn::prelude::*;
 use burn::tensor::TensorData;
+use std::collections::BTreeMap;
 
 pub struct CalibMetrics {
     pub l2_quantile: f32,
     pub linf_quantile: f32,
     pub feas_temperature: f32,
     pub residuals_count: usize,
+    pub crafter_norm_mse: f32,
+    pub crafter_within_action_auroc: f32,
+    pub zendo_norm_mse: f32,
 }
 
 pub struct CalibContext<'a> {
@@ -23,7 +29,27 @@ pub struct CalibContext<'a> {
     pub horizon: usize,
 }
 
-/// Evaluates full `d_cal` split for both L2 and L_inf conformal quantiles plus feasibility temp.
+fn roc_auc(scores: &[(f32, bool)]) -> Option<f32> {
+    let pos: Vec<f32> = scores.iter().filter(|x| x.1).map(|x| x.0).collect();
+    let neg: Vec<f32> = scores.iter().filter(|x| !x.1).map(|x| x.0).collect();
+    if pos.is_empty() || neg.is_empty() {
+        return None;
+    }
+    let mut wins = 0.0f64;
+    for &p in &pos {
+        for &n in &neg {
+            if p > n {
+                wins += 1.0;
+            } else if (p - n).abs() < 1e-12 {
+                wins += 0.5;
+            }
+        }
+    }
+    Some((wins / ((pos.len() * neg.len()) as f64)) as f32)
+}
+
+/// Evaluates full `d_cal` split for fixed-level (`alpha=0.02`, `horizon=1`) L2 and L_inf
+/// conformal quantiles, feasibility temperature, and scale-invariant per-domain diagnostics.
 pub fn calibrate_d_cal(
     model: &NeuralJepaModel,
     ctx: &CalibContext<'_>,
@@ -32,6 +58,9 @@ pub fn calibrate_d_cal(
     let mut linf_res = Vec::with_capacity(ctx.d_cal.len());
     let mut logits = Vec::with_capacity(ctx.d_cal.len());
     let mut labels = Vec::with_capacity(ctx.d_cal.len());
+    let (mut c_pmse, mut c_imse, mut c_n) = (0.0f64, 0.0f64, 0usize);
+    let (mut z_pmse, mut z_imse, mut z_n) = (0.0f64, 0.0f64, 0usize);
+    let mut c_by_act: BTreeMap<usize, Vec<(f32, bool)>> = BTreeMap::new();
 
     let mut pos = 0usize;
     let bs = ctx.batch_size.max(8);
@@ -43,11 +72,14 @@ pub fn calibrate_d_cal(
         let mut act_f = vec![0.0f32; idxs.len() * ACTION_DIM];
         let mut dom_f = Vec::with_capacity(idxs.len());
         for (row, &i) in idxs.iter().enumerate() {
-            obs_f.extend_from_slice(&ctx.d_cal[i].obs);
-            nxt_f.extend_from_slice(&ctx.d_cal[i].next_obs);
-            act_f[row * ACTION_DIM + (ctx.d_cal[i].action % ACTION_DIM)] = 1.0;
-            dom_f.push(ctx.cal_domains.get(i).copied().unwrap_or(0));
-            labels.push(ctx.d_cal[i].feasible);
+            let s = &ctx.d_cal[i];
+            let d = ctx.cal_domains.get(i).copied().unwrap_or(s.domain_id);
+            obs_f.extend_from_slice(&s.obs);
+            nxt_f.extend_from_slice(&s.next_obs);
+            let av = encode_action_vec(d, s.action);
+            act_f[row * ACTION_DIM..(row + 1) * ACTION_DIM].copy_from_slice(&av);
+            dom_f.push(d);
+            labels.push(s.feasible);
         }
         let x = Tensor::<2>::from_data(
             TensorData::new(obs_f, [idxs.len(), OBS_INPUT_DIM]),
@@ -64,10 +96,14 @@ pub fn calibrate_d_cal(
             .then(|| crate::neural_burn::domain_onehot_tensor(&dom_f, ctx.device));
         let cz = model.encode_mod(x, doh.as_ref()).detach();
         let cnext = model.encode_mod(xn, doh.as_ref()).detach();
-        let (cpred, rf) = model.predict_mod(cz, a, doh.as_ref());
+        let (cpred, rf) = model.predict_mod(cz.clone(), a, doh.as_ref());
+        let cz_data = cz.detach().to_data();
         let p_data = cpred.detach().to_data();
         let t_data = cnext.detach().to_data();
         let rf_data = rf.detach().to_data();
+        let cz_sl = cz_data
+            .as_slice::<f32>()
+            .map_err(|e| format!("d_cal cz: {e:?}"))?;
         let p_sl = p_data
             .as_slice::<f32>()
             .map_err(|e| format!("d_cal p: {e:?}"))?;
@@ -78,10 +114,11 @@ pub fn calibrate_d_cal(
             .as_slice::<f32>()
             .map_err(|e| format!("d_cal rf: {e:?}"))?;
 
-        for (row, (pa, ta)) in p_sl
+        for (row, ((za, pa), ta)) in cz_sl
             .as_chunks::<NEURAL_LATENT_DIM>()
             .0
             .iter()
+            .zip(p_sl.as_chunks::<NEURAL_LATENT_DIM>().0.iter())
             .zip(t_sl.as_chunks::<NEURAL_LATENT_DIM>().0.iter())
             .enumerate()
         {
@@ -98,17 +135,67 @@ pub fn calibrate_d_cal(
             }
             l2_res.push(sq.sqrt());
             linf_res.push(linf);
-            logits.push(rf_sl[row * 2 + 1]);
+            let logit = rf_sl[row * 2 + 1];
+            logits.push(logit);
+
+            let (mut psq, mut isq) = (0.0f64, 0.0f64);
+            for ((&zv, &pv), &tv) in za.iter().zip(pa.iter()).zip(ta.iter()) {
+                psq += f64::from((pv - tv) * (pv - tv));
+                isq += f64::from((zv - tv) * (zv - tv));
+            }
+            let pm = psq / (NEURAL_LATENT_DIM as f64);
+            let im = isq / (NEURAL_LATENT_DIM as f64);
+            if dom_f[row] == DOMAIN_ZENDO {
+                z_pmse += pm;
+                z_imse += im;
+                z_n += 1;
+            } else {
+                c_pmse += pm;
+                c_imse += im;
+                c_n += 1;
+                let s = &ctx.d_cal[idxs[row]];
+                c_by_act
+                    .entry(s.action)
+                    .or_default()
+                    .push((logit, s.feasible));
+            }
         }
         pos = end;
     }
 
-    let h = ctx.horizon.max(1);
+    let c_norm = if c_n > 0 && c_imse > 1e-12 {
+        (c_pmse / c_imse) as f32
+    } else {
+        1.0
+    };
+    let z_norm = if z_n > 0 && z_imse > 1e-12 {
+        (z_pmse / z_imse) as f32
+    } else {
+        1.0
+    };
+    let mut wau_sum = 0.0f32;
+    let mut wau_cnt = 0usize;
+    for sc in c_by_act.values() {
+        if let Some(a) = roc_auc(sc) {
+            wau_sum += a;
+            wau_cnt += 1;
+        }
+    }
+    let crafter_wau = if wau_cnt > 0 {
+        wau_sum / (wau_cnt as f32)
+    } else {
+        0.5
+    };
+
+    // Fixed per-step alpha = 0.02 (98% level, horizon = 1) for comparable margins across H.
     Ok(CalibMetrics {
-        l2_quantile: split_conformal_quantile_slice(&l2_res, 0.10, h),
-        linf_quantile: split_conformal_quantile_slice(&linf_res, 0.10, h),
+        l2_quantile: split_conformal_quantile_slice(&l2_res, 0.02, 1),
+        linf_quantile: split_conformal_quantile_slice(&linf_res, 0.02, 1),
         feas_temperature: fit_feasibility_temperature(&logits, &labels),
         residuals_count: l2_res.len(),
+        crafter_norm_mse: c_norm,
+        crafter_within_action_auroc: crafter_wau,
+        zendo_norm_mse: z_norm,
     })
 }
 
@@ -131,7 +218,7 @@ pub fn eval_validation_full(
         let vend = (vpos + bs).min(val.len());
         let idxs: Vec<usize> = (vpos..vend).collect();
         let obs = build_obs_tensor(val, &idxs, device, 0.0, &mut dummy_rng);
-        let act = build_act_tensor(val, &idxs, device);
+        let act = build_act_tensor(val, &idxs, val_domains, device);
         let mut next_flat = Vec::with_capacity(idxs.len() * OBS_INPUT_DIM);
         for &i in &idxs {
             next_flat.extend_from_slice(&val[i].next_obs);
@@ -143,7 +230,7 @@ pub fn eval_validation_full(
         let vdoh = use_film.then(|| {
             let ds: Vec<u8> = idxs
                 .iter()
-                .map(|&i| val_domains.get(i).copied().unwrap_or(0))
+                .map(|&i| val_domains.get(i).copied().unwrap_or(DOMAIN_CRAFTER))
                 .collect();
             crate::neural_burn::domain_onehot_tensor(&ds, device)
         });
@@ -178,7 +265,7 @@ pub fn encode_all_latents(
         let mut doms = Vec::with_capacity(end - start);
         for (i, s) in samples[start..end].iter().enumerate() {
             flat.extend_from_slice(&s.obs);
-            doms.push(domains.get(start + i).copied().unwrap_or(0));
+            doms.push(domains.get(start + i).copied().unwrap_or(s.domain_id));
         }
         let x = Tensor::<2>::from_data(TensorData::new(flat, [end - start, OBS_INPUT_DIM]), device);
         let doh = use_film.then(|| crate::neural_burn::domain_onehot_tensor(&doms, device));

@@ -125,6 +125,7 @@ pub fn parse_train_jepa_args(args: &[String]) -> Result<TrainJepaArgs, String> {
 type LoadedSplit = (
     Vec<smcts_jepa::neural_train::TrainSample>,
     Vec<(u64, u16, u8)>,
+    Vec<u64>,
 );
 
 #[cfg(feature = "neural-burn")]
@@ -132,6 +133,7 @@ fn load_samples_with_meta(path: &std::path::Path) -> Result<LoadedSplit, String>
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut out = Vec::new();
     let mut meta = Vec::new();
+    let mut seeds = Vec::new();
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
         let r: crate::harvest::TrajectoryRecord =
             serde_json::from_str(line).map_err(|e| format!("parse {}: {e}", path.display()))?;
@@ -141,6 +143,7 @@ fn load_samples_with_meta(path: &std::path::Path) -> Result<LoadedSplit, String>
             u8::from(r.env == "zendo")
         };
         meta.push((r.episode_id, r.step, dom));
+        seeds.push(r.seed);
         out.push(smcts_jepa::neural_train::TrainSample {
             obs: smcts_jepa::pack_obs_input(&r.obs_features, &r.local_patch),
             action: r.action,
@@ -148,9 +151,11 @@ fn load_samples_with_meta(path: &std::path::Path) -> Result<LoadedSplit, String>
             reward: r.reward,
             progress: r.progress,
             feasible: r.feasible,
+            delta_progress: r.delta_progress,
+            domain_id: dom,
         });
     }
-    Ok((out, meta))
+    Ok((out, meta, seeds))
 }
 
 #[cfg(feature = "neural-burn")]
@@ -187,14 +192,15 @@ pub fn cmd_train_jepa(args: &[String]) -> Result<(), String> {
             p.rebalance,
         )?;
     }
-    let (train, train_meta) = load_samples_with_meta(&p.data_dir.join("train.jsonl"))?;
-    let (val, val_meta) = load_samples_with_meta(&p.data_dir.join("val.jsonl"))?;
-    let (d_cal, cal_meta) = load_samples_with_meta(&p.data_dir.join("d_cal.jsonl"))?;
+    let (train, train_meta, train_seeds) = load_samples_with_meta(&p.data_dir.join("train.jsonl"))?;
+    let (val, val_meta, _) = load_samples_with_meta(&p.data_dir.join("val.jsonl"))?;
+    let (d_cal, cal_meta, _) = load_samples_with_meta(&p.data_dir.join("d_cal.jsonl"))?;
     let val_doms: Vec<u8> = val_meta.iter().map(|&(_, _, d)| d).collect();
     let cal_doms: Vec<u8> = cal_meta.iter().map(|&(_, _, d)| d).collect();
-    let (ckpt, report) = smcts_jepa::neural_train::train_and_calibrate_phase1a(
+    let (ckpt, report) = smcts_jepa::neural_train::train_and_calibrate_seeded(
         &train,
         &train_meta,
+        &train_seeds,
         &val,
         &val_doms,
         &d_cal,

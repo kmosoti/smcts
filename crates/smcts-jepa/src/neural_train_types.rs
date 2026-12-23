@@ -10,6 +10,8 @@ pub struct TrainSample {
     pub reward: f32,
     pub progress: f32,
     pub feasible: bool,
+    pub delta_progress: f32,
+    pub domain_id: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -89,5 +91,21 @@ pub struct NeuralTrainReport {
     pub progress_boost: f32,
     #[serde(default)]
     pub domain_filter: String,
+    #[serde(default)]
+    pub rollout_windows_total: usize,
+    #[serde(default)]
+    pub rollout_windows_used: usize,
+    #[serde(default)]
+    pub rollout_window_coverage: f32,
+    #[serde(default)]
+    pub rollout_episodes_used: usize,
+    #[serde(default)]
+    pub rollout_maps_used: usize,
+    #[serde(default)]
+    pub crafter_cal_norm_mse: f32,
+    #[serde(default)]
+    pub crafter_cal_within_action_auroc: f32,
+    #[serde(default)]
+    pub zendo_cal_norm_mse: f32,
     pub wall_ms: u64,
 }

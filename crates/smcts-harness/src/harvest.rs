@@ -1,8 +1,12 @@
 use crate::config::TaskKind;
-use crate::harvest_env::{harvest_crafter_episode, harvest_zendo_episode};
+use crate::harvest_env::{
+    harvest_crafter_curriculum_episode, harvest_crafter_episode, harvest_zendo_episode,
+};
 pub use crate::sha256::sha256_hex;
 use serde::{Deserialize, Serialize};
 use smcts_jepa::LATENT_DIM;
+use smcts_verifier::{CrafterAction, CrafterTask};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -27,7 +31,7 @@ impl Default for HarvestOptions {
             val_seeds: 10,
             cal_seeds: 25,
             max_steps: 128,
-            base_seed: 10_000,
+            base_seed: 30_000,
         }
     }
 }
@@ -47,6 +51,8 @@ pub struct TrajectoryRecord {
     pub next_local_patch: Vec<u8>,
     pub reward: f32,
     pub progress: f32,
+    #[serde(default)]
+    pub delta_progress: f32,
     pub feasible: bool,
     pub terminal: bool,
     #[serde(default)]
@@ -62,9 +68,15 @@ pub struct HarvestSplitSummary {
     pub seed_count: usize,
     pub episodes: usize,
     pub transitions: usize,
+    #[serde(default)]
+    pub distinct_transitions: usize,
+    #[serde(default)]
+    pub copied_transitions: usize,
     pub crafter_transitions: usize,
     pub zendo_transitions: usize,
     pub feasible_transitions: usize,
+    #[serde(default)]
+    pub distinct_feasible_by_action: BTreeMap<String, usize>,
     pub sha256: String,
 }
 
@@ -78,13 +90,35 @@ pub struct HarvestManifest {
     pub d_cal: HarvestSplitSummary,
 }
 
+fn transition_content_hash(r: &TrajectoryRecord) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |st: &mut u64, b: u8| {
+        *st ^= u64::from(b);
+        *st = st.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&mut h, r.domain_id);
+    for &b in (r.action as u64).to_le_bytes().iter() {
+        mix(&mut h, b);
+    }
+    for &v in r.obs_features.iter().chain(r.next_obs_features.iter()) {
+        for &b in v.to_bits().to_le_bytes().iter() {
+            mix(&mut h, b);
+        }
+    }
+    for &b in r.local_patch.iter().chain(r.next_local_patch.iter()) {
+        mix(&mut h, b);
+    }
+    mix(&mut h, u8::from(r.feasible));
+    h
+}
+
 fn write_split(
     dir: &Path,
     filename: &str,
     seed_start: u64,
     seed_count: usize,
     max_steps: u16,
-    rebalance: bool,
+    curriculum_prefixes: bool,
     next_episode_id: &mut u64,
 ) -> Result<HarvestSplitSummary, String> {
     let tasks = TaskKind::all_tasks();
@@ -106,54 +140,65 @@ fn write_split(
             }
         }
     }
-    if rebalance {
-        // Assign fresh episode_id values per cloned episode so duplicate (episode_id, step)
-        // keys never collide and break contiguous multi-step rollout sequence building.
-        // At most 2 clones per episode: 1 milestone/zendo pass + 1 rare-transition full-episode pass.
-        let mut remap = std::collections::BTreeMap::new();
-        let mut rare_eps = std::collections::BTreeSet::new();
-        let mut extra = Vec::new();
-        for r in &records {
-            if (r.env == "crafter" && r.progress >= 0.45) || r.env == "zendo" {
-                let new_ep = *remap.entry(r.episode_id).or_insert_with(|| {
-                    let id = *next_episode_id;
-                    *next_episode_id += 1;
-                    id
-                });
-                let mut cloned = r.clone();
-                cloned.episode_id = new_ep;
-                extra.push(cloned);
+    if curriculum_prefixes {
+        // Zero episode cloning: fast-forward 35% of training seeds into varied milestone
+        // prerequisite states and record novel transitions from new coordinates.
+        let curr_tasks = [
+            CrafterTask::WoodPickaxe,
+            CrafterTask::StonePickaxe,
+            CrafterTask::IronPickaxe,
+            CrafterTask::SurvivalHazard,
+        ];
+        for offset in 0..seed_count {
+            if offset % 20 >= 7 {
+                continue;
             }
-            if r.env == "crafter" && ((r.action >= 7 && r.feasible) || r.progress >= 0.25) {
-                rare_eps.insert(r.episode_id);
-            }
+            let seed = seed_start + offset as u64;
+            let ct = curr_tasks[offset % curr_tasks.len()];
+            let ep_id = *next_episode_id;
+            *next_episode_id += 1;
+            episodes += 1;
+            harvest_crafter_curriculum_episode(ct, seed, ep_id, max_steps, offset, &mut records);
         }
-        let mut rare_remap = std::collections::BTreeMap::new();
-        for r in &records {
-            if rare_eps.contains(&r.episode_id) {
-                let new_ep = *rare_remap.entry(r.episode_id).or_insert_with(|| {
-                    let id = *next_episode_id;
-                    *next_episode_id += 1;
-                    id
-                });
-                let mut cloned = r.clone();
-                cloned.episode_id = new_ep;
-                extra.push(cloned);
-            }
+    }
+
+    // Deduplicate transitions by content hash so `copied_transitions == 0` strictly.
+    let mut seen_hashes = BTreeSet::new();
+    let mut deduped = Vec::with_capacity(records.len());
+    for r in records {
+        if seen_hashes.insert(transition_content_hash(&r)) {
+            deduped.push(r);
         }
-        records.extend(extra);
     }
 
     let path = dir.join(filename);
-    let mut raw_buf = Vec::with_capacity(records.len() * 256);
+    let mut raw_buf = Vec::with_capacity(deduped.len() * 256);
     let mut crafter_transitions = 0usize;
     let mut zendo_transitions = 0usize;
     let mut feasible_transitions = 0usize;
-    for r in &records {
+    let mut distinct_feasible_by_action: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &deduped {
         if r.env == "crafter" {
             crafter_transitions += 1;
+            if r.feasible
+                && let Some(act) = CrafterAction::from_index(r.action as u8)
+            {
+                *distinct_feasible_by_action
+                    .entry(act.name().to_string())
+                    .or_insert(0) += 1;
+            }
         } else {
             zendo_transitions += 1;
+            if r.feasible {
+                let label = if r.action < smcts_jepa::ZENDO_EXP_COUNT {
+                    "zendo_test_koan"
+                } else {
+                    "zendo_submit_rule"
+                };
+                *distinct_feasible_by_action
+                    .entry(label.to_string())
+                    .or_insert(0) += 1;
+            }
         }
         if r.feasible {
             feasible_transitions += 1;
@@ -170,15 +215,19 @@ fn write_split(
     w.flush()
         .map_err(|e| format!("flush {}: {e}", path.display()))?;
 
+    let n = deduped.len();
     Ok(HarvestSplitSummary {
         file: filename.to_string(),
         seed_start,
         seed_count,
         episodes,
-        transitions: records.len(),
+        transitions: n,
+        distinct_transitions: n,
+        copied_transitions: 0,
         crafter_transitions,
         zendo_transitions,
         feasible_transitions,
+        distinct_feasible_by_action,
         sha256,
     })
 }
@@ -189,7 +238,7 @@ pub fn run_harvest(opts: &HarvestOptions) -> Result<HarvestManifest, String> {
 
 pub fn run_harvest_with_rebalance(
     opts: &HarvestOptions,
-    rebalance_milestones: bool,
+    curriculum_prefixes: bool,
 ) -> Result<HarvestManifest, String> {
     if opts.train_seeds == 0 || opts.val_seeds == 0 || opts.cal_seeds == 0 {
         return Err("train_seeds, val_seeds, and cal_seeds must all be >= 1".to_string());
@@ -208,7 +257,7 @@ pub fn run_harvest_with_rebalance(
         train_start,
         opts.train_seeds,
         opts.max_steps,
-        rebalance_milestones,
+        curriculum_prefixes,
         &mut ep_id,
     )?;
     let val = write_split(
@@ -251,7 +300,7 @@ pub fn parse_harvest_args(args: &[String]) -> Result<HarvestOptions, String> {
 
 pub fn parse_harvest_args_ext(args: &[String]) -> Result<(HarvestOptions, bool), String> {
     let mut opts = HarvestOptions::default();
-    let mut rebalance_milestones = false;
+    let mut curriculum = false;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -285,10 +334,10 @@ pub fn parse_harvest_args_ext(args: &[String]) -> Result<(HarvestOptions, bool),
                 let v = next_val(&mut i)?;
                 opts.base_seed = v.parse().map_err(|_| format!("invalid --base-seed: {v}"))?;
             }
-            "--rebalance-milestones" => rebalance_milestones = true,
+            "--curriculum-prefixes" | "--rebalance-milestones" => curriculum = true,
             other => return Err(format!("unknown flag for harvest: {other}")),
         }
         i += 1;
     }
-    Ok((opts, rebalance_milestones))
+    Ok((opts, curriculum))
 }

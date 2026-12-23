@@ -1,7 +1,8 @@
-use crate::config::{AblationConfig, ControlMode, TaskKind};
+use crate::config::{ControlMode, TaskKind};
 use crate::live_emitter::LiveEmitter;
 use crate::neural_cli_args::parse_neural_pilot_args;
 use crate::neural_eval::{NeuralBackend, NeuralPerfCounters, NeuralRunOptions, run_neural_episode};
+use crate::neural_schedule::build_neural_schedule;
 pub use crate::neural_train_cli::cmd_train_jepa;
 use crate::pilot_live::{
     emit_pilot_episode_spindle, emit_pilot_finish_spindle, emit_pilot_progress,
@@ -129,79 +130,19 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         potential_shaping: p.potential_shaping,
         ..NeuralRunOptions::default()
     };
-    let mut schedule: Vec<(AblationConfig, NeuralRunOptions)> = AblationConfig::ALL
-        .iter()
-        .map(|&c| (c, base_opts))
-        .collect();
-    schedule.push((
-        AblationConfig::D2,
-        NeuralRunOptions {
-            annealed: true,
-            ..base_opts
-        },
-    ));
-    if p.include_controls {
-        for (mode, lbl) in [
-            (ControlMode::Random, "RANDOM"),
-            (ControlMode::Untrained, "UNTRAINED"),
-            (ControlMode::NoEnergy, "NO_ENERGY"),
-            (ControlMode::Oracle, "ORACLE"),
-        ] {
-            let den_w = if mode == ControlMode::NoEnergy {
-                0.0
-            } else {
-                base_opts.denoiser_weight
-            };
-            schedule.push((
-                AblationConfig::A3,
-                NeuralRunOptions {
-                    control_mode: mode,
-                    denoiser_weight: den_w,
-                    potential_shaping: if mode == ControlMode::NoEnergy {
-                        false
-                    } else {
-                        base_opts.potential_shaping
-                    },
-                    label_override: Some(lbl),
-                    ..base_opts
-                },
-            ));
-        }
-        if ckpt.denoiser_weight > 0.0 || p.denoiser_weight > 0.0 {
-            let den_w = if p.denoiser_weight > 0.0 {
-                p.denoiser_weight
-            } else {
-                1.0
-            };
-            schedule.push((
-                AblationConfig::A3,
-                NeuralRunOptions {
-                    control_mode: ControlMode::NoEnergy,
-                    denoiser_weight: den_w,
-                    potential_shaping: false,
-                    label_override: Some("DENOISER_NO_ENERGY"),
-                    ..base_opts
-                },
-            ));
-        }
-        let pot_den_w = if p.denoiser_weight > 0.0 {
-            p.denoiser_weight
-        } else {
-            1.0
-        };
-        schedule.push((
-            AblationConfig::A3,
-            NeuralRunOptions {
-                control_mode: ControlMode::NoEnergy,
-                denoiser_weight: pot_den_w,
-                potential_shaping: true,
-                label_override: Some("POTENTIAL_DENOISER"),
-                ..base_opts
-            },
-        ));
-    }
+    let schedule = build_neural_schedule(
+        base_opts,
+        p.include_controls,
+        ckpt.denoiser_weight,
+        p.denoiser_weight,
+        &p.arms,
+    )?;
 
-    let tasks = TaskKind::all_tasks();
+    let tasks = if p.tasks.is_empty() {
+        TaskKind::all_tasks()
+    } else {
+        p.tasks.clone()
+    };
     let total_runs = tasks.len() * schedule.len() * p.seeds;
     let (mut completed, mut solved_total) = (0usize, 0usize);
     let mut cfg_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();

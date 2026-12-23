@@ -49,12 +49,56 @@ pub fn sigreg_epps_pulley_loss(z: Tensor<2>, dirs: &Tensor<2>) -> Tensor<1> {
     acc.expect("non-empty t_grid") * ((batch_sz.max(1) as f32) / (t_grid.len() as f32))
 }
 
-/// Radial chi-squared tail penalty against heavy latent norms (`EM-005`).
+/// Two-sided radial chi-squared anchor preventing both heavy-tail explosions (`EM-005`)
+/// and minority-domain latent shrinkage (`EM-007`).
 #[must_use]
 pub fn radial_chi_sq_tail_loss(z: Tensor<2>, latent_dim: usize) -> Tensor<1> {
     let norm_sq = z.powf_scalar(2.0).sum_dim(1);
     let target = latent_dim as f32;
-    let diff = norm_sq - target;
-    let excess = (diff.clone() + diff.abs()) * 0.5;
-    (excess / target).powf_scalar(2.0).mean()
+    ((norm_sq - target) / target).powf_scalar(2.0).mean()
+}
+
+/// Evaluates SIGReg Epps-Pulley and two-sided radial lock separately per domain slice
+/// present in the batch, averaging domain penalties equally so a majority domain cannot
+/// mask minority-domain collapse (`EM-007`).
+#[must_use]
+pub fn per_domain_manifold_loss(
+    z: Tensor<2>,
+    domains: &[u8],
+    dirs: &Tensor<2>,
+    latent_dim: usize,
+    lambda_sigreg: f32,
+    lambda_radial_tail: f32,
+    device: &Device,
+) -> Tensor<1> {
+    let [b, _] = z.dims();
+    if b == 0 || domains.len() != b {
+        return sigreg_epps_pulley_loss(z.clone(), dirs) * lambda_sigreg
+            + radial_chi_sq_tail_loss(z, latent_dim) * lambda_radial_tail;
+    }
+    let mut crafter_idx = Vec::new();
+    let mut zendo_idx = Vec::new();
+    for (i, &d) in domains.iter().enumerate() {
+        if d == crate::core_mode::DOMAIN_ZENDO {
+            zendo_idx.push(i as i64);
+        } else {
+            crafter_idx.push(i as i64);
+        }
+    }
+    let slice_loss = |idxs: &[i64]| -> Tensor<1> {
+        let idx_t =
+            Tensor::<1, Int>::from_data(TensorData::new(idxs.to_vec(), [idxs.len()]), device);
+        let zd = z.clone().select(0, idx_t);
+        sigreg_epps_pulley_loss(zd.clone(), dirs) * lambda_sigreg
+            + radial_chi_sq_tail_loss(zd, latent_dim) * lambda_radial_tail
+    };
+    match (crafter_idx.len() >= 2, zendo_idx.len() >= 2) {
+        (true, true) => (slice_loss(&crafter_idx) + slice_loss(&zendo_idx)) * 0.5,
+        (true, false) => slice_loss(&crafter_idx),
+        (false, true) => slice_loss(&zendo_idx),
+        (false, false) => {
+            sigreg_epps_pulley_loss(z.clone(), dirs) * lambda_sigreg
+                + radial_chi_sq_tail_loss(z, latent_dim) * lambda_radial_tail
+        }
+    }
 }

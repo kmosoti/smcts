@@ -93,9 +93,16 @@ pub fn crafter_goal_anchor(snap: &CrafterSnapshot) -> LatentVec {
     feat.goal_tier_progress = 1.0;
     feat.step_progress = (feat.step_progress + 0.15).min(1.0);
     match snap.task {
+        CrafterTask::GatherWood => {
+            feat.wood = feat.wood.max(2.0);
+        }
         CrafterTask::WoodTable => {
             feat.wood = feat.wood.max(2.0);
             feat.has_table = true;
+        }
+        CrafterTask::WoodPickaxe => {
+            feat.has_table = true;
+            feat.wood_pickaxe = true;
         }
         CrafterTask::StonePickaxe => {
             feat.has_table = true;
@@ -123,9 +130,10 @@ pub fn crafter_subgoal_anchor(snap: &CrafterSnapshot, subgoal: CrafterSubgoal) -
     let mut feat = crafter_snapshot_to_features(snap);
     match subgoal {
         CrafterSubgoal::GatherWood(_) => {
-            feat.nearest_tree_dist = 0.0;
-            feat.nearest_tree_dx = 0.0;
-            feat.nearest_tree_dy = 0.0;
+            let d = feat.nearest_tree_dist.max(1.0);
+            feat.nearest_tree_dx /= d;
+            feat.nearest_tree_dy /= d;
+            feat.nearest_tree_dist = 1.0;
             feat.wood += 1.0;
         }
         CrafterSubgoal::PlaceTable => {
@@ -134,26 +142,29 @@ pub fn crafter_subgoal_anchor(snap: &CrafterSnapshot, subgoal: CrafterSubgoal) -
         }
         CrafterSubgoal::CraftWoodPickaxe => feat.wood_pickaxe = true,
         CrafterSubgoal::GatherStone(_) => {
-            feat.nearest_stone_dist = 0.0;
-            feat.nearest_stone_dx = 0.0;
-            feat.nearest_stone_dy = 0.0;
+            let d = feat.nearest_stone_dist.max(1.0);
+            feat.nearest_stone_dx /= d;
+            feat.nearest_stone_dy /= d;
+            feat.nearest_stone_dist = 1.0;
             feat.stone += 1.0;
         }
         CrafterSubgoal::CraftStonePickaxe => feat.stone_pickaxe = true,
         CrafterSubgoal::GatherCoal(_) => feat.coal += 1.0,
         CrafterSubgoal::GatherIron(_) => {
-            feat.nearest_iron_dist = 0.0;
-            feat.nearest_iron_dx = 0.0;
-            feat.nearest_iron_dy = 0.0;
+            let d = feat.nearest_iron_dist.max(1.0);
+            feat.nearest_iron_dx /= d;
+            feat.nearest_iron_dy /= d;
+            feat.nearest_iron_dist = 1.0;
             feat.iron += 1.0;
         }
         CrafterSubgoal::PlaceFurnace => feat.has_furnace = true,
         CrafterSubgoal::CraftIronPickaxe => feat.iron_pickaxe = true,
         CrafterSubgoal::CraftWoodSword => feat.sword_tier = feat.sword_tier.max(1),
         CrafterSubgoal::DefeatZombie => {
-            feat.nearest_hazard_dist = 0.0;
-            feat.nearest_hazard_dx = 0.0;
-            feat.nearest_hazard_dy = 0.0;
+            let d = feat.nearest_hazard_dist.max(1.0);
+            feat.nearest_hazard_dx /= d;
+            feat.nearest_hazard_dy /= d;
+            feat.nearest_hazard_dist = 1.0;
             feat.goal_tier_progress = 1.0;
         }
     }

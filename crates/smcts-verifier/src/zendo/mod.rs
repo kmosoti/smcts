@@ -137,6 +137,8 @@ pub struct ZendoConfig {
     pub seed: u64,
     pub family: ZendoRuleFamily,
     pub max_steps: u16,
+    #[serde(default)]
+    pub hide_counterexamples: bool,
 }
 
 impl Default for ZendoConfig {
@@ -145,6 +147,19 @@ impl Default for ZendoConfig {
             seed: 0,
             family: ZendoRuleFamily::SingleFeature,
             max_steps: 64,
+            hide_counterexamples: false,
+        }
+    }
+}
+
+impl ZendoConfig {
+    #[must_use]
+    pub const fn hidden_ce(seed: u64, family: ZendoRuleFamily, max_steps: u16) -> Self {
+        Self {
+            seed,
+            family,
+            max_steps,
+            hide_counterexamples: true,
         }
     }
 }
@@ -168,6 +183,7 @@ pub enum ZendoViolation {
         expected: bool,
         predicted: bool,
     },
+    HiddenCounterexample,
     StepLimitReached,
 }
 

@@ -97,6 +97,19 @@ impl ZendoEnv {
         }
 
         if let Some(ce) = ZendoRule::minimal_counterexample(self.ground_truth, hypothesis) {
+            if self.config.hide_counterexamples {
+                let placeholder = self
+                    .history
+                    .first()
+                    .map(|e| e.koan.clone())
+                    .unwrap_or_else(|| Koan { pieces: Vec::new() });
+                return HypothesisVerdict::Refuted {
+                    counterexample: placeholder,
+                    expected: true,
+                    predicted: false,
+                    violations: vec![ZendoViolation::HiddenCounterexample],
+                };
+            }
             let expected = self.ground_truth.matches(&ce);
             let predicted = hypothesis.matches(&ce);
             self.history.push(LabeledKoan {

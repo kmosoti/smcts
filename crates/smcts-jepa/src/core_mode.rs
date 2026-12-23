@@ -76,7 +76,7 @@ impl DomainFilter {
 }
 
 #[must_use]
-pub fn compute_progress_weight(reward: f32, progress: f32, boost: f32) -> f32 {
+pub fn compute_progress_weight(reward: f32, delta_progress: f32, boost: f32) -> f32 {
     if !boost.is_finite() || boost <= 0.0 {
         return 1.0;
     }
@@ -85,13 +85,43 @@ pub fn compute_progress_weight(reward: f32, progress: f32, boost: f32) -> f32 {
     } else {
         0.0
     };
-    let prog = if progress.is_finite() {
-        progress.abs()
+    let dprog = if delta_progress.is_finite() {
+        delta_progress.abs()
     } else {
         0.0
     };
-    let signal = rew.max(prog).clamp(0.0, 1.0);
+    let signal = rew.max(dprog).clamp(0.0, 1.0);
     1.0 + boost * signal
+}
+
+/// Weights a transition by step-level `delta_progress` jump and inverse-frequency rare feasible
+/// Crafter actions (`action >= 7`), returning `1.0` on zero-jump walking steps.
+#[must_use]
+pub fn compute_step_sample_weight(
+    domain_id: u8,
+    action: usize,
+    feasible: bool,
+    delta_progress: f32,
+    progress_boost: f32,
+    rare_action_boost: f32,
+) -> f32 {
+    let jump_w = if progress_boost.is_finite() && progress_boost > 0.0 && delta_progress.is_finite()
+    {
+        1.0 + progress_boost * delta_progress.max(0.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let rare_w = if domain_id == DOMAIN_CRAFTER
+        && action >= 7
+        && feasible
+        && rare_action_boost.is_finite()
+        && rare_action_boost > 0.0
+    {
+        1.0 + rare_action_boost
+    } else {
+        1.0
+    };
+    jump_w.max(rare_w)
 }
 
 /// FiLM + SwiGLU modulation adapter conditioned on `domain_id` (`0 = crafter`, `1 = zendo`).

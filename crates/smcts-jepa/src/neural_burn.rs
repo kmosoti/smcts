@@ -8,7 +8,8 @@ use crate::neural_codec::{
     export_linear, export_norm, init_linear_seeded, init_norm_ones, load_linear, load_norm,
 };
 pub use crate::neural_loss::{
-    radial_chi_sq_tail_loss, random_unit_directions, sigreg_epps_pulley_loss,
+    per_domain_manifold_loss, radial_chi_sq_tail_loss, random_unit_directions,
+    sigreg_epps_pulley_loss,
 };
 pub use crate::neural_runtime::{NeuralBurnRuntime, encode_single_burn};
 use crate::world_model::splitmix64;

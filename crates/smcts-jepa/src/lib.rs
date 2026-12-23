@@ -1,3 +1,4 @@
+pub mod action_codec;
 pub mod cem;
 pub mod checkpoint;
 pub mod core_mode;
@@ -23,6 +24,10 @@ pub mod train_rollout;
 pub mod weights;
 pub mod world_model;
 
+pub use action_codec::{
+    CRAFTER_ACTION_COUNT, ZENDO_EXP_COUNT, ZENDO_MOVE_COUNT, ZENDO_RULE_COUNT, domain_action_count,
+    encode_action_vec,
+};
 pub use cem::{CemCandidate, CemConfig, CemOutcome, CemPlanner};
 pub use checkpoint::{
     ACTION_DIM, JepaCheckpoint, NEURAL_CKPT_SCHEMA, NEURAL_LATENT_DIM, NeuralArchConfig,
@@ -31,7 +36,7 @@ pub use checkpoint::{
 };
 pub use core_mode::{
     CoreMode, CoreModulationWeights, DOMAIN_CRAFTER, DOMAIN_ZENDO, DomainFilter,
-    compute_progress_weight,
+    compute_progress_weight, compute_step_sample_weight,
 };
 pub use embed::{
     CrafterFeatures, LATENT_DIM, LatentVec, ZendoFeatures, encode_crafter, encode_zendo,

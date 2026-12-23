@@ -237,7 +237,8 @@ impl JepaCheckpoint {
     ) -> NeuralStepOutput {
         let mut inp = [0.0f32; NEURAL_LATENT_DIM + ACTION_DIM];
         inp[..NEURAL_LATENT_DIM].copy_from_slice(z);
-        inp[NEURAL_LATENT_DIM + (action % ACTION_DIM)] = 1.0;
+        let act_vec = crate::action_codec::encode_action_vec(domain_id, action);
+        inp[NEURAL_LATENT_DIM..].copy_from_slice(&act_vec);
         let h1: Vec<f32> = self
             .pln1
             .forward(&self.pred1.forward(&inp))

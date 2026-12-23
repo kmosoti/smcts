@@ -309,7 +309,9 @@ impl CrafterEnv {
             return false;
         }
         match self.config.task {
+            CrafterTask::GatherWood => self.inventory.wood >= 2,
             CrafterTask::WoodTable => self.tables_placed >= 1,
+            CrafterTask::WoodPickaxe => self.tables_placed >= 1 && self.inventory.wood_pickaxe >= 1,
             CrafterTask::StonePickaxe => self.inventory.stone_pickaxe >= 1,
             CrafterTask::IronPickaxe => self.inventory.iron_pickaxe >= 1,
             CrafterTask::SurvivalHazard => {

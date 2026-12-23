@@ -1,5 +1,5 @@
 use crate::a2ui::BackjumpArc;
-use crate::config::AblationConfig;
+use crate::config::{AblationConfig, ControlMode};
 use crate::core_loop::{
     find_or_alloc_query_cell, handle_refutation_at_step, is_cell_blocked, parse_rollout_directive,
     record_budget_timeout,
@@ -16,7 +16,9 @@ use crate::neural_eval::{
     NeuralBackend, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions, neural_cem_plan,
     push_cell_witness,
 };
-use crate::schemas::{crafter_action_schemas, crafter_fluent_specs, task_goal_fluent};
+use crate::schemas::{
+    crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
+};
 use crate::telemetry::PilotRecord;
 use smcts_bridge::CellRegistry;
 use smcts_core::provenance::AtomKind;
@@ -26,6 +28,8 @@ use smcts_jepa::{DOMAIN_CRAFTER, NEURAL_LATENT_DIM, encode_crafter, pack_obs_inp
 use smcts_verifier::{CrafterConfig, CrafterEnv, CrafterTask};
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+type CrafterHintKey = (u8, u8, u8, u8, u8, u8, u8);
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_neural_crafter(
@@ -48,8 +52,11 @@ pub fn run_neural_crafter(
     let mut witnesses: BTreeMap<CellId, Vec<([f32; 24], bool)>> = BTreeMap::new();
     let sched = make_conformal_schedule(ckpt.effective_linf_quantile(), config, opts.annealed);
     let policy = make_cegar_policy(config);
+    let eff_anchor = opts.eff_use_anchor(config);
+    let eff_excl = opts.eff_use_exclusions(config);
+    let eff_hints = opts.eff_use_hints(config);
     let horizon = if opts.cem_horizon == 0 {
-        3
+        5
     } else {
         opts.cem_horizon
     };
@@ -59,6 +66,7 @@ pub fn run_neural_crafter(
     let fluents = crafter_fluent_specs();
     let schemas = crafter_action_schemas();
     let mu_prior = ckpt.project_to_cell(&[0.0f32; NEURAL_LATENT_DIM]);
+    let mut verified_hints: BTreeMap<CrafterHintKey, usize> = BTreeMap::new();
 
     let mut records = Vec::with_capacity(ladder.len());
     let (mut symbolic_ns, mut predictor_evals, mut verifier_calls, mut ood_events) =
@@ -98,19 +106,36 @@ pub fn run_neural_crafter(
                 perf,
             )?;
             let margin = sched.radius_for_budget(rung_budget);
+            let excl_margin = if eff_excl {
+                (margin * 0.12).clamp(0.01, 0.05)
+            } else {
+                0.0
+            };
+            let hkey = (
+                subgoal_fluent_id(subgoal).0 as u8,
+                snap.player_x,
+                snap.player_y,
+                snap.inventory.wood.min(4),
+                snap.tables_placed.min(1) as u8,
+                snap.inventory.wood_pickaxe.min(1),
+                snap.inventory.stone.min(4),
+            );
 
             let t_sym = Instant::now();
-            let Some(rctx) = parse_rollout_directive(
+            let Some(mut rctx) = parse_rollout_directive(
                 &core,
                 &registry,
                 core.poll_directive(),
-                margin,
+                excl_margin,
                 pending_mid_lit,
             )?
             else {
                 break;
             };
-            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, true);
+            if !eff_excl {
+                rctx.exclusions.clear();
+            }
+            let (q_cell, _) = find_or_alloc_query_cell(&mut core, &mut registry, &z_cell, false);
             symbolic_ns += t_sym.elapsed().as_nanos() as u64;
 
             let cem_seed = seed
@@ -123,13 +148,16 @@ pub fn run_neural_crafter(
                     domain_id: DOMAIN_CRAFTER,
                     z_curr: &z_neural,
                     mu_prior: &mu_prior,
-                    goal_anchor: config.r_plus_clamping().then_some(&goal_anchor),
+                    goal_anchor: eff_anchor.then_some(&goal_anchor),
                     exclusions: &rctx.exclusions,
                     cfg: config,
-                    conformal_r: margin,
+                    conformal_r: excl_margin,
                     annealed: opts.annealed,
                     control_mode: opts.control_mode,
-                    hint_action: rctx.hint_action.map(|a| a.0 as usize),
+                    hint_action: eff_hints
+                        .then(|| verified_hints.get(&hkey).copied())
+                        .flatten(),
+                    allowed_actions: None,
                     denoiser_weight: opts.denoiser_weight,
                     disagreement_threshold: opts.disagreement_threshold,
                     potential_shaping: opts.potential_shaping,
@@ -143,8 +171,9 @@ pub fn run_neural_crafter(
             ood_events += cem_res.ood_hits;
             pending_mid_lit = None;
 
-            let cell_blocked = is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
-            let candidate = select_crafter_candidate(
+            let cell_blocked =
+                eff_excl && is_cell_blocked(config, &rctx.exclusions, &q_cell, &z_cell);
+            let mut candidate = select_crafter_candidate(
                 &env,
                 subgoal,
                 &cem_res.actions,
@@ -152,8 +181,11 @@ pub fn run_neural_crafter(
                 cell_blocked,
                 cem_res.disagreement_stop,
             );
+            if opts.control_mode == ControlMode::RandomStep {
+                candidate.truncate(1);
+            }
             if candidate.is_empty() {
-                failed_attempts += 4;
+                failed_attempts += 2;
                 continue;
             }
 
@@ -174,7 +206,7 @@ pub fn run_neural_crafter(
                 if matches!(next_dir, Directive::Done(_)) {
                     break;
                 }
-                failed_attempts += 4;
+                failed_attempts += 2;
                 continue;
             }
 
@@ -187,6 +219,20 @@ pub fn run_neural_crafter(
                     if env.is_task_solved() || !env.snapshot().alive {
                         break;
                     }
+                }
+                let after = env.snapshot();
+                let progressed = after.task_progress_pct > snap.task_progress_pct
+                    || after.player_x != snap.player_x
+                    || after.player_y != snap.player_y
+                    || after.inventory.wood != snap.inventory.wood
+                    || after.inventory.stone != snap.inventory.stone
+                    || after.inventory.wood_pickaxe != snap.inventory.wood_pickaxe
+                    || after.inventory.stone_pickaxe != snap.inventory.stone_pickaxe
+                    || after.inventory.iron_pickaxe != snap.inventory.iron_pickaxe
+                    || after.tables_placed != snap.tables_placed
+                    || after.furnaces_placed != snap.furnaces_placed;
+                if progressed && let Some(&first_act) = candidate.first() {
+                    verified_hints.insert(hkey, first_act.as_index());
                 }
                 let solved = env.is_task_solved();
                 let next_st = Stage(st.0.saturating_add(candidate.len().max(1) as u16));
@@ -202,7 +248,7 @@ pub fn run_neural_crafter(
                 });
                 push_cell_witness(&mut witnesses, q_cell.id, z_cell, true);
             } else {
-                failed_attempts += if cell_blocked { 8 } else { 2 };
+                failed_attempts += 2;
                 push_cell_witness(&mut witnesses, q_cell.id, cem_res.best_cell, false);
                 let viol_step = check.violations.first().map(|v| v.step_index);
                 let spurious = !is_concrete_violation(&check.violations) || cell_blocked;

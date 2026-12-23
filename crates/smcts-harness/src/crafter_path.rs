@@ -102,7 +102,7 @@ pub fn keeps_targets_reachable(env: &CrafterEnv, block_x: isize, block_y: isize)
         return false;
     }
     match snap.task {
-        CrafterTask::WoodTable => true,
+        CrafterTask::GatherWood | CrafterTask::WoodTable | CrafterTask::WoodPickaxe => true,
         CrafterTask::StonePickaxe => snap.inventory.stone >= 1 || stones >= 1,
         CrafterTask::IronPickaxe => {
             (snap.inventory.stone >= 5 || snap.inventory.stone_pickaxe > 0 || stones >= 1)
