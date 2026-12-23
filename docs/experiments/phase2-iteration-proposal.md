@@ -47,7 +47,7 @@ This separates two things `cegar.rs` merges today, where one failure is labelled
 
 `X8` charges study time. The spike did not: each run spent about 180,000 study calls, close to the exam's own ceiling of 224,000, for a gain of 0 to 6 tasks. This is a deliberately hard test. Report the break-even number of exam tasks next to the verdict.
 
-Evidence behind `X10`, from the Phase 1-B files (288 Crafter episodes, `B0`, largest budget): checkpoints far behind `t9` (`r3`, `t1`) solve **no** episode that `t9` fails, while near-equals (`t5`, and `t8` with two seeds) solve 18, 27, and 21 that it fails. Useful partners are peers with a different history, not ancestors. The early checkpoints also ran with weaker planning settings, so this is suggestive only. The candidate world for `X10` is [Meadow](phase2-meadow-world.md).
+Evidence behind `X10`, from the Phase 1-B files (288 Crafter episodes, `B0`, largest budget): checkpoints far behind `t9` (`r3`, `t1`) solve **no** episode that `t9` fails, while near-equals (`t5`, and `t8` with two seeds) solve 18, 27, and 21 that it fails. Useful partners are peers with a different history, not ancestors. The early checkpoints also ran with weaker planning settings, so this is suggestive only. The candidate world for `X10` is [Meadow](phase2-meadow-world.md), where a hand-made version of all three arms already works: contact makes different siblings useful, teachers who model the listener do best, and teaching evolves only when teachers are paid for their own students. Two conditions follow for `X10`: exams use a proper scoring rule, and every group also sits an exam with an outsider, because six of the 72 populations paid that way evolved a private code of consistent lies.
 
 ## Waves
 
@@ -93,3 +93,4 @@ Wave 2.0a and 2.0b are independent and can run together.
 2. Make Metamath the main Phase 2 world and postpone Crafter-Deep, Zendo-XL, and Dialogue-Constraints?
 3. Adopt the three warrant types as a change to the `smcts-core` contract?
 4. Accept `X8` as a test that charges study time, knowing it may well fail?
+5. Build the learned version of Meadow for `X10`, after Wave 2.0 and alongside Metamath?
