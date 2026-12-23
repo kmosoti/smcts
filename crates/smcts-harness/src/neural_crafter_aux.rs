@@ -31,6 +31,7 @@ pub struct CrafterStateKey {
     pub y: u8,
     pub facing: u8,
     pub front_tile: u8,
+    pub cardinal_walkable: u8,
     pub adj_bits: u8,
     pub wood: u8,
     pub stone: u8,
@@ -53,6 +54,12 @@ pub fn crafter_state_key(snap: &CrafterSnapshot) -> CrafterStateKey {
     let (fx, fy) = snap.facing.delta();
     let front_tile = snap_patch_tile(snap, fx, fy) as u8;
     const OFF: [(i8, i8); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let mut cardinal_walkable = 0u8;
+    for (bit, &(dx, dy)) in OFF.iter().enumerate() {
+        if snap_patch_tile(snap, dx, dy).is_walkable() {
+            cardinal_walkable |= 1u8 << bit;
+        }
+    }
     let adj_t = OFF
         .iter()
         .any(|&(dx, dy)| snap_patch_tile(snap, dx, dy) == Tile::Table);
@@ -70,6 +77,7 @@ pub fn crafter_state_key(snap: &CrafterSnapshot) -> CrafterStateKey {
         y: snap.player_y,
         facing: snap.facing as u8,
         front_tile,
+        cardinal_walkable,
         adj_bits,
         wood: inv.wood.min(5),
         stone: inv.stone.min(5),
