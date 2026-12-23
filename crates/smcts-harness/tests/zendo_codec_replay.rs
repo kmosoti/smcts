@@ -1,8 +1,15 @@
+use smcts_core::RMinusMode;
+use smcts_harness::config::{TaskKind, ZendoMaskMode};
 use smcts_harness::features_zendo::encode_zendo_history;
 use smcts_harness::harvest::TrajectoryRecord;
 use smcts_harness::harvest_env::harvest_zendo_episode;
-use smcts_harness::zendo_policy::ZendoMove;
+use smcts_harness::neural_backend::NeuralRunOptions;
+use smcts_harness::neural_eval::{NeuralBackend, NeuralPerfCounters, run_neural_episode};
+use smcts_harness::neural_schedule::resolve_arm;
+use smcts_harness::zendo_policy::{ZendoMove, build_zendo_mask};
+use smcts_jepa::{ACTION_DIM, JepaCheckpoint, NEURAL_LATENT_DIM, NeuralArchConfig, OBS_INPUT_DIM};
 use smcts_verifier::{ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
+use std::collections::BTreeSet;
 
 #[test]
 fn zendo_harvest_replays_identically_through_eval_policy_and_has_no_oracle_leak() {
@@ -75,4 +82,76 @@ fn oracle_free_history_features_ignore_unobserved_rule_identity() {
     // Step progress increases, while history-derived color/shape distributions remain identical.
     assert!((f0[0] - f1[0]).abs() < 1e-6);
     assert!(f1[23] > f0[23]);
+}
+
+#[test]
+fn s2_excl_wires_two_tiered_r_minus_without_anchor_or_hints() {
+    let (cfg, opts) =
+        resolve_arm("S2_EXCL", NeuralRunOptions::default(), 0.0).expect("S2_EXCL must resolve");
+    assert_ne!(cfg.r_minus_mode(), RMinusMode::None);
+    assert!(!opts.eff_use_anchor(cfg));
+    assert!(opts.eff_use_exclusions(cfg));
+    assert!(!opts.eff_use_hints(cfg));
+}
+
+#[test]
+fn refuted_only_zendo_mask_blocks_tried_koans_and_refuted_rules() {
+    let mut tried = BTreeSet::new();
+    tried.insert(24); // TestKoan(24)
+    tried.insert(28); // SubmitRule(3)
+    let mask = build_zendo_mask(
+        ZendoMaskMode::RefutedOnly,
+        &tried,
+        &ZendoRule::all_rules(),
+        &[],
+    )
+    .expect("RefutedOnly mask");
+    assert!(!mask[24]);
+    assert!(!mask[28]);
+    assert!(mask[0]);
+    assert!(mask[25]);
+}
+
+#[test]
+fn masked_zendo_never_double_charges_refuted_submissions() {
+    let ckpt = JepaCheckpoint::untrained_seeded(
+        NeuralArchConfig {
+            input_dim: OBS_INPUT_DIM,
+            hidden_dim: 32,
+            latent_dim: NEURAL_LATENT_DIM,
+            action_dim: ACTION_DIM,
+        },
+        7,
+    );
+    let backend = NeuralBackend::Cpu(&ckpt);
+    let (cfg, opts) = resolve_arm("RANDOM_MASKED", NeuralRunOptions::default(), 0.0)
+        .expect("RANDOM_MASKED must resolve");
+    let mut perf = NeuralPerfCounters::default();
+    let mut unsolved_count = 0usize;
+    for seed in 0..8u64 {
+        let recs = run_neural_episode(
+            &backend,
+            &[],
+            TaskKind::Zendo(ZendoRuleFamily::Conjunctive),
+            cfg,
+            opts,
+            256,
+            seed,
+            &mut perf,
+            None,
+        )
+        .expect("run_neural_episode");
+        for r in recs.into_iter().filter(|r| r.budget == 256 && !r.solved) {
+            unsolved_count += 1;
+            assert_eq!(
+                r.steps, 64,
+                "unsolved masked zendo seed={seed} stopped early at {} steps (double-charged?)",
+                r.steps
+            );
+        }
+    }
+    assert!(
+        unsolved_count >= 1,
+        "expected at least one unsolved episode"
+    );
 }
