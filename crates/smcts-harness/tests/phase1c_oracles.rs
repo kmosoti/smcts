@@ -1,13 +1,18 @@
-use smcts_harness::config::{AblationConfig, ExecMode, TargetAnchorMode, ZendoPlannerMode};
+use smcts_harness::config::{
+    AblationConfig, ControlMode, ExecMode, TargetAnchorMode, ZendoPlannerMode,
+};
 use smcts_harness::harvest::HarvestOptions;
 use smcts_harness::harvest_rich::{RichHarvestOptions, run_harvest_rich_with_dagger};
 use smcts_harness::neural_crafter::run_neural_crafter_with_diag;
 use smcts_harness::neural_crafter_aux::{crafter_allowed_mask, crafter_state_key};
-use smcts_harness::neural_eval::{NeuralBackend, NeuralPerfCounters, NeuralRunOptions};
+use smcts_harness::neural_eval::{
+    NeuralBackend, NeuralCemExtOpts, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
+    neural_cem_plan_ext,
+};
 use smcts_harness::spindle::SpindleSink;
 use smcts_jepa::{
-    ACTION_DIM, CRAFTER_ACTION_COUNT, JepaCheckpoint, NEURAL_LATENT_DIM, NeuralArchConfig,
-    RICH_OBS_INPUT_DIM,
+    ACTION_DIM, CRAFTER_ACTION_COUNT, DOMAIN_CRAFTER, JepaCheckpoint, NEURAL_LATENT_DIM,
+    NeuralArchConfig, RICH_OBS_INPUT_DIM,
 };
 use smcts_verifier::{CrafterAction, CrafterConfig, CrafterEnv, CrafterTask, Tile};
 use std::collections::BTreeMap;
@@ -74,6 +79,25 @@ fn sound_crafter_state_key_prevents_false_iron_pickaxe_and_front_tile_masking() 
         k_before,
         crafter_state_key(&front_changed),
         "front tile change must invalidate stale Do/Place masks"
+    );
+
+    // Changing a non-facing cardinal neighbor (e.g. a moving Zombie or mined Tree)
+    // must also invalidate stale directional Move masks.
+    let mut side_changed = before.clone();
+    let (sx, sy) = match side_changed.facing.delta() {
+        (0, _) => (1isize, 0isize),
+        _ => (0isize, 1isize),
+    };
+    let sslot = ((2 + sy) as usize) * 5 + ((2 + sx) as usize);
+    side_changed.local_patch[sslot] = if side_changed.local_patch[sslot].is_walkable() {
+        Tile::Zombie
+    } else {
+        Tile::Grass
+    };
+    assert_ne!(
+        k_before,
+        crafter_state_key(&side_changed),
+        "cardinal walkability change must invalidate stale directional R- masks"
     );
 }
 
@@ -209,4 +233,53 @@ fn late_tech_curriculum_and_dagger_harvest_are_deterministic_and_populate_iron_f
     );
     let _ = fs::remove_dir_all(&d1);
     let _ = fs::remove_dir_all(&d2);
+}
+
+#[test]
+fn policy_prior_suppresses_stale_hint_action_override() {
+    let arch = NeuralArchConfig {
+        input_dim: RICH_OBS_INPUT_DIM,
+        hidden_dim: 16,
+        latent_dim: NEURAL_LATENT_DIM,
+        action_dim: ACTION_DIM,
+    };
+    let ckpt = JepaCheckpoint::untrained_seeded(arch, 91);
+    let backend = NeuralBackend::Cpu(&ckpt);
+    let z = [0.1f32; NEURAL_LATENT_DIM];
+    let mu = ckpt.domain_mu_prior_cell(DOMAIN_CRAFTER);
+    let mk_inp = |hint: Option<usize>| NeuralCemPlanInput {
+        backend: &backend,
+        ensemble: &[],
+        domain_id: DOMAIN_CRAFTER,
+        z_curr: &z,
+        mu_prior: &mu,
+        goal_anchor: None,
+        exclusions: &[],
+        cfg: AblationConfig::A3,
+        conformal_r: 0.0,
+        annealed: false,
+        control_mode: ControlMode::default(),
+        hint_action: hint,
+        allowed_actions: None,
+        denoiser_weight: 0.0,
+        disagreement_threshold: 0.0,
+        potential_shaping: true,
+        budget: 64,
+        horizon: 3,
+        seed: 777,
+    };
+    let ext = NeuralCemExtOpts {
+        exact_enum: false,
+        value_weight: 2.0,
+        policy_weight: 0.95,
+        feas_log_weight: 0.2,
+    };
+    let mut p1 = NeuralPerfCounters::default();
+    let mut p2 = NeuralPerfCounters::default();
+    let r_none = neural_cem_plan_ext(&mk_inp(None), &ext, &mut p1).expect("no hint");
+    let r_hint = neural_cem_plan_ext(&mk_inp(Some(3)), &ext, &mut p2).expect("with hint");
+    assert_eq!(
+        r_none.actions, r_hint.actions,
+        "stale hint_action must not perturb CEM sampling when policy_weight > 0"
+    );
 }
