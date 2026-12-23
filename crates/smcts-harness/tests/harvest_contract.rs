@@ -109,7 +109,13 @@ fn harvest_emits_disjoint_deterministic_splits_with_valid_sha256() {
 
     for r in train.iter().chain(val.iter()).chain(cal.iter()) {
         assert_eq!(r.schema, HARVEST_SCHEMA_VERSION);
-        assert!(r.action < 17, "action out of range: {}", r.action);
+        let max_act = smcts_jepa::domain_action_count(r.domain_id);
+        assert!(
+            r.action < max_act,
+            "action {} out of range (< {max_act}) for domain {}",
+            r.action,
+            r.domain_id
+        );
         assert!(r.reward.is_finite());
         assert!(r.progress.is_finite() && (0.0..=1.0).contains(&r.progress));
         assert!(r.obs_features.iter().all(|v| v.is_finite()));

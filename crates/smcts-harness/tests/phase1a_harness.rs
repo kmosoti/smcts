@@ -79,8 +79,8 @@ fn generate_report_includes_d2_annealed_and_phase1a_controls() {
         .iter()
         .find(|e| e.comparison == "D2_ANNEALED vs D1")
         .expect("D2_ANNEALED must not be stripped from report");
-    assert_eq!(d2a.n_clusters, 4, "4 seeds across 3 rungs => 4 clusters");
-    assert_eq!(d2a.primary_ci.n_pairs, 12);
+    assert_eq!(d2a.n_clusters, 4, "4 seeds => 4 clusters at top budget");
+    assert_eq!(d2a.primary_ci.n_pairs, 4);
     assert!(d2a.p_holm >= d2a.p_raw && d2a.p_holm <= 1.0);
     assert!(
         rep.evaluations
@@ -139,6 +139,7 @@ fn cem_config_is_invariant_and_neural_eval_uses_unified_norm_and_24d_eprior() {
             annealed: false,
             control_mode: ControlMode::Neural,
             hint_action: Some(2),
+            allowed_actions: None,
             denoiser_weight: 0.0,
             disagreement_threshold: 0.0,
             potential_shaping: false,
@@ -163,6 +164,7 @@ fn cem_config_is_invariant_and_neural_eval_uses_unified_norm_and_24d_eprior() {
             annealed: false,
             control_mode: ControlMode::Neural,
             hint_action: Some(2),
+            allowed_actions: None,
             denoiser_weight: 0.0,
             disagreement_threshold: 0.0,
             potential_shaping: false,

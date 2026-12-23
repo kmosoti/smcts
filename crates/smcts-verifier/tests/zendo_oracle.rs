@@ -28,6 +28,7 @@ fn all_four_rule_families_generate_deterministically() {
                 seed,
                 family,
                 max_steps: 64,
+                hide_counterexamples: false,
             };
             let env_a = ZendoEnv::new(cfg);
             let env_b = ZendoEnv::new(cfg);
@@ -59,6 +60,7 @@ fn hypothesis_submission_emits_counterexamples_and_history_witnesses() {
         seed: 42,
         family: ZendoRuleFamily::Conjunctive,
         max_steps: 32,
+        hide_counterexamples: false,
     };
     let mut env = ZendoEnv::new(cfg);
     let truth = env.ground_truth();
@@ -108,6 +110,7 @@ fn koan_validation_rejects_empty_or_oversized_koans() {
         seed: 1,
         family: ZendoRuleFamily::SingleFeature,
         max_steps: 16,
+        hide_counterexamples: false,
     };
     let mut env = ZendoEnv::new(cfg);
     let empty = Koan { pieces: Vec::new() };
@@ -133,6 +136,7 @@ fn verify_segment_checks_candidate_koans_and_hypothesis() {
         seed: 5,
         family: ZendoRuleFamily::ParityAndColor,
         max_steps: 32,
+        hide_counterexamples: false,
     };
     let env = ZendoEnv::new(cfg);
     let truth = env.ground_truth();
@@ -168,6 +172,7 @@ proptest! {
             seed,
             family,
             max_steps: 64,
+            hide_counterexamples: false,
         });
         let snap = env.snapshot();
         prop_assert!(!snap.history.is_empty());
