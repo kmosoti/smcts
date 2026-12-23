@@ -6,7 +6,6 @@ use rand_chacha::ChaCha8Rng;
 pub const KINDS: usize = 27;
 /// Rules that name two of the three attributes: 3 pairs of attributes, 9 value pairs each.
 const RULES: usize = 27;
-const LAWS: usize = RULES * (RULES - 1) / 2;
 
 fn attribute(kind: usize, a: usize) -> usize {
     kind / 3usize.pow(a as u32) % 3
@@ -20,9 +19,20 @@ fn rule_covers(rule: usize, kind: usize) -> bool {
 /// Bit `k` is set when herb kind `k` is poisonous.
 pub type Law = u32;
 
-pub fn all_laws() -> Vec<Law> {
+/// Every way to pick `rules` different rules (two or three).
+pub fn all_laws(rules: usize) -> Vec<Law> {
     let mask = |r: usize| (0..KINDS).filter(|&k| rule_covers(r, k)).fold(0u32, |m, k| m | 1 << k);
-    (0..RULES).flat_map(|a| (a + 1..RULES).map(move |b| mask(a) | mask(b))).collect()
+    let mut laws = Vec::new();
+    for a in 0..RULES {
+        for b in a + 1..RULES {
+            if rules == 2 {
+                laws.push(mask(a) | mask(b));
+            } else {
+                laws.extend((b + 1..RULES).map(|c| mask(a) | mask(b) | mask(c)));
+            }
+        }
+    }
+    laws
 }
 
 pub fn poisonous(law: Law, kind: usize) -> bool {
@@ -36,24 +46,34 @@ pub struct Traits {
     pub risk: f64,
     /// Chance of learning from an event it sees.
     pub watch: f64,
-    /// Chance of labelling a herb it is sure about.
+    /// Chance of labelling a herb, or telling a neighbour about one, when sure of it.
     pub mark: f64,
-    /// Chance that a label is true.
+    /// Chance that what it says is true.
     pub honesty: f64,
-    /// Assumed reliability of labels: 0.5 ignores them.
+    /// Assumed reliability of what others say: 0.5 ignores them.
     pub trust: f64,
     /// Chance of pushing someone who is in the way.
     pub shove: f64,
+    /// Chance of choosing what to say by what the listener is not yet known to know.
+    pub aim: f64,
 }
 
 impl Traits {
     pub fn random(rng: &mut ChaCha8Rng) -> Self {
         let mut r = || rng.random::<f64>();
-        Self { risk: r(), watch: r(), mark: r(), honesty: r(), trust: r(), shove: r() }
+        Self { risk: r(), watch: r(), mark: r(), honesty: r(), trust: r(), shove: r(), aim: r() }
     }
 
-    pub fn genes(&mut self) -> [&mut f64; 6] {
-        [&mut self.risk, &mut self.watch, &mut self.mark, &mut self.honesty, &mut self.trust, &mut self.shove]
+    pub fn genes(&mut self) -> [&mut f64; 7] {
+        [
+            &mut self.risk,
+            &mut self.watch,
+            &mut self.mark,
+            &mut self.honesty,
+            &mut self.trust,
+            &mut self.shove,
+            &mut self.aim,
+        ]
     }
 }
 
@@ -69,9 +89,10 @@ pub struct Mind {
 }
 
 impl Mind {
-    pub fn new(traits: Traits) -> Self {
-        let mut m = Self { traits, possible: vec![true; LAWS], hearsay: vec![1.0; LAWS], poison: [0.0; KINDS] };
-        m.refresh(&all_laws());
+    pub fn new(traits: Traits, laws: &[Law]) -> Self {
+        let mut m =
+            Self { traits, possible: vec![true; laws.len()], hearsay: vec![1.0; laws.len()], poison: [0.0; KINDS] };
+        m.refresh(laws);
         m
     }
 
@@ -108,6 +129,12 @@ impl Mind {
         let top = self.hearsay.iter().copied().fold(0.0, f64::max);
         self.hearsay.iter_mut().for_each(|h| *h = (*h / top).max(1e-9));
         self.refresh(laws);
+    }
+
+    /// Kinds whose status this mind takes as settled, with that status.
+    pub fn sure(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        let settled = |(k, &p): (usize, &f64)| (!(0.02..=0.98).contains(&p)).then_some((k, p > 0.5));
+        self.poison.iter().enumerate().filter_map(settled)
     }
 
     /// Average probability given to the truth over all kinds.
