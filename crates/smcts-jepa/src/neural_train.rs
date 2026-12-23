@@ -14,87 +14,14 @@ use crate::train_rollout::{
     encode_all_latents, eval_validation_full, filter_samples_by_domain_rich,
 };
 use crate::train_step::{BalancedBatchSampler, compute_step_loss, cosine_lr_at};
+pub use crate::train_step::{
+    train_and_calibrate, train_and_calibrate_phase1a, train_and_calibrate_seeded,
+};
 use crate::world_model::splitmix64;
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use std::time::Instant;
-
-pub fn train_and_calibrate(
-    train: &[TrainSample],
-    val: &[TrainSample],
-    d_cal: &[TrainSample],
-    cfg: &NeuralTrainConfig,
-) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
-    train_and_calibrate_phase1a(
-        train,
-        &[],
-        val,
-        &[],
-        d_cal,
-        &[],
-        cfg,
-        &Phase1aTrainOpts::default(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn train_and_calibrate_phase1a(
-    train: &[TrainSample],
-    train_meta: &[(u64, u16, u8)],
-    val: &[TrainSample],
-    val_domains: &[u8],
-    d_cal: &[TrainSample],
-    cal_domains: &[u8],
-    cfg: &NeuralTrainConfig,
-    opts: &Phase1aTrainOpts,
-) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
-    let empty_seeds = vec![0u64; train.len()];
-    train_and_calibrate_seeded(
-        train,
-        train_meta,
-        &empty_seeds,
-        val,
-        val_domains,
-        d_cal,
-        cal_domains,
-        cfg,
-        opts,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn train_and_calibrate_seeded(
-    train: &[TrainSample],
-    train_meta: &[(u64, u16, u8)],
-    train_seeds: &[u64],
-    val: &[TrainSample],
-    val_domains: &[u8],
-    d_cal: &[TrainSample],
-    cal_domains: &[u8],
-    cfg: &NeuralTrainConfig,
-    opts: &Phase1aTrainOpts,
-) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
-    let train_r: Vec<RichTrainSample> = train.iter().map(RichTrainSample::from).collect();
-    let val_r: Vec<RichTrainSample> = val.iter().map(RichTrainSample::from).collect();
-    let cal_r: Vec<RichTrainSample> = d_cal.iter().map(RichTrainSample::from).collect();
-    let ext = Phase1bTrainOpts {
-        lambda_moment: 0.0,
-        ..Phase1bTrainOpts::default()
-    };
-    train_and_calibrate_rich(
-        &train_r,
-        train_meta,
-        train_seeds,
-        &val_r,
-        val_domains,
-        &cal_r,
-        cal_domains,
-        cfg,
-        opts,
-        &ext,
-    )
-}
 
 #[allow(clippy::too_many_arguments)]
 pub fn train_and_calibrate_rich(
@@ -146,7 +73,7 @@ pub fn train_and_calibrate_rich(
     let device = select_device(cfg.use_cuda, true);
     let mut model = NeuralJepaModel::init_seeded(arch, &device, cfg.seed).set_require_grad(true);
     let use_ema = ext.ema_decay > 0.0 && ext.ema_decay < 1.0;
-    let mut ema_model = use_ema.then(|| model.clone().no_grad());
+    let mut ema_model = use_ema.then(|| model.clone().freeze());
     let mut optim_cfg = AdamWConfig::new().with_weight_decay(cfg.weight_decay);
     if ext.grad_clip_norm > 0.0 {
         optim_cfg =
@@ -169,12 +96,13 @@ pub fn train_and_calibrate_rich(
     for epoch in 0..epochs {
         sampler.begin_epoch(&mut rng_state);
         let dirs = random_unit_directions(32, cfg.seed.wrapping_add(epoch as u64), &device);
-        let (mut epoch_loss_sum, mut steps) = (0.0f64, 0usize);
+        let (mut epoch_loss_sum, mut steps, mut loss_samples) = (0.0f64, 0usize, 0usize);
         while steps < steps_per_epoch
             && let Some(sl) = sampler.next_batch(bs, &mut rng_state)
         {
             let batch_doms: Vec<u8> = sl.iter().map(|&i| train_domains[i]).collect();
-            let target_ref = ema_model.as_ref().unwrap_or(&model);
+            let ng_snap = (!use_ema).then(|| model.clone().freeze());
+            let target_ref = ema_model.as_ref().or(ng_snap.as_ref()).unwrap_or(&model);
             let total = compute_step_loss(
                 &model,
                 target_ref,
@@ -194,14 +122,19 @@ pub fn train_and_calibrate_rich(
                 &device,
                 &mut rng_state,
             );
-            let lv: f32 = total.clone().into_scalar();
-            if !lv.is_finite() {
-                return Err(format!("non-finite training loss at epoch {epoch}: {lv}"));
+            let check_scalar =
+                initial_loss.is_nan() || steps % 64 == 0 || steps + 1 >= steps_per_epoch;
+            if check_scalar {
+                let lv: f32 = total.clone().into_scalar();
+                if !lv.is_finite() {
+                    return Err(format!("non-finite training loss at epoch {epoch}: {lv}"));
+                }
+                if initial_loss.is_nan() {
+                    initial_loss = lv;
+                }
+                epoch_loss_sum += f64::from(lv);
+                loss_samples += 1;
             }
-            if initial_loss.is_nan() {
-                initial_loss = lv;
-            }
-            epoch_loss_sum += f64::from(lv);
             steps += 1;
             let cur_lr = cosine_lr_at(cfg.lr, global_step, total_steps, ext.cosine_lr);
             global_step += 1;
@@ -211,18 +144,22 @@ pub fn train_and_calibrate_rich(
                 ema_update_encoder(ema, &model, ext.ema_decay);
             }
         }
-        final_loss = (epoch_loss_sum / steps.max(1) as f64) as f32;
+        final_loss = (epoch_loss_sum / loss_samples.max(1) as f64) as f32;
     }
 
+    drop(optim);
+    drop(ema_model);
+    let eval_model = model.clone().freeze();
+    let eval_bs = bs.min(512);
     let (rw_tot, rw_used, rw_cov, rw_eps, rw_maps) = roll_sampler.coverage_stats();
     let (val_pred_mse, val_sigreg) = eval_validation_full(
-        &model,
+        &eval_model,
         &val_f,
         &val_domains_f,
         ext.input_dim,
         use_film,
         ext.use_film_norm,
-        bs,
+        eval_bs,
         cfg.seed,
         &device,
     );
@@ -231,24 +168,24 @@ pub fn train_and_calibrate_rich(
     let pca_samples: Vec<RichTrainSample> = train_f.iter().step_by(stride).cloned().collect();
     let pca_doms: Vec<u8> = train_domains.iter().step_by(stride).copied().collect();
     let train_latents = encode_all_latents(
-        &model,
+        &eval_model,
         &pca_samples,
         &pca_doms,
         ext.input_dim,
         use_film,
         ext.use_film_norm,
-        bs,
+        eval_bs,
         &device,
     )?;
     let (proj_w, proj_lo, proj_hi) = fit_pca_projector(&train_latents, cfg.seed);
     let d_cal_latents = encode_all_latents(
-        &model,
+        &eval_model,
         &d_cal_f,
         &cal_domains_f,
         ext.input_dim,
         use_film,
         ext.use_film_norm,
-        bs,
+        eval_bs,
         &device,
     )?;
     let sigreg_stats = sigreg_diagnostics_from_latents(&d_cal_latents, cfg.seed);
@@ -262,7 +199,7 @@ pub fn train_and_calibrate_rich(
         mu_prior_zendo: [0.0; NEURAL_LATENT_DIM],
         has_domain_mu_prior: false,
     };
-    let prelim = model.to_checkpoint_ext(
+    let prelim = eval_model.to_checkpoint_ext(
         arch,
         proj_w.clone(),
         proj_lo,
@@ -275,7 +212,7 @@ pub fn train_and_calibrate_rich(
         &flags,
     )?;
     let cal = calibrate_d_cal(
-        &model,
+        &eval_model,
         &CalibContext {
             prelim: &prelim,
             d_cal: &d_cal_f,
@@ -284,7 +221,7 @@ pub fn train_and_calibrate_rich(
             use_film,
             film_norm: ext.use_film_norm,
             use_rf_action: ext.use_action_rf,
-            batch_size: bs,
+            batch_size: eval_bs,
             device: &device,
             horizon: 1,
         },
