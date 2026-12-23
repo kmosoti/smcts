@@ -109,6 +109,7 @@ fn orthogonal_projector_maps_neural_latents_into_unit_cell_space() {
         feas_temperature: 1.0,
         denoiser_head: None,
         film_params: None,
+        ext: None,
     };
     fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>(_: &T) {}
     assert_serde(&ckpt);
