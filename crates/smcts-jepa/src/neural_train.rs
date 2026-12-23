@@ -36,6 +36,7 @@ pub fn train_and_calibrate_rich(
     opts: &Phase1aTrainOpts,
     ext: &Phase1bTrainOpts,
 ) -> Result<(JepaCheckpoint, NeuralTrainReport), String> {
+    opts.input_noise().validate()?;
     let raw_train_doms: Vec<u8> = if train_meta.len() == train.len() {
         train_meta.iter().map(|&(_, _, d)| d).collect()
     } else {
@@ -266,6 +267,7 @@ pub fn train_and_calibrate_rich(
         rollout_horizon: opts.rollout_horizon.max(1),
         core_mode: opts.core_mode.as_str().to_string(),
         progress_boost: opts.progress_boost,
+        input_noise_mix: opts.input_noise_mix,
         domain_filter: opts.domain_filter.as_str().to_string(),
         rollout_windows_total: rw_tot,
         rollout_windows_used: rw_used,

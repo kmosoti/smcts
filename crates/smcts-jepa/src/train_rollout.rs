@@ -2,6 +2,7 @@ use crate::action_codec::{ZENDO_EXP_COUNT, encode_action_vec};
 use crate::checkpoint::{ACTION_DIM, NEURAL_LATENT_DIM};
 use crate::core_mode::{DOMAIN_ZENDO, compute_step_sample_weight, policy_rare_weight};
 use crate::ext_weights::POLICY_ACTION_DIM;
+use crate::input_noise::InputNoise;
 use crate::neural_burn::NeuralJepaModel;
 use crate::neural_loss::radial_chi_sq_tail_loss;
 use crate::neural_train_types::RichTrainSample;
@@ -10,7 +11,6 @@ pub use crate::train_calib::{
     eval_validation_full, roc_auc_fast,
 };
 pub use crate::train_metrics::{filter_samples_by_domain_rich, fisher_yates_shuffle};
-use crate::world_model::splitmix64;
 use burn::prelude::*;
 use burn::tensor::TensorData;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,7 @@ pub fn build_batch_rich(
     indices: &[usize],
     input_dim: usize,
     device: &Device,
-    noise_std: f32,
+    noise: InputNoise,
     progress_boost: f32,
     policy_rare_boost: f32,
     neg_feas_weight: f32,
@@ -110,7 +110,7 @@ pub fn build_batch_rich(
         }
     }
     TrainBatch {
-        obs: build_obs_tensor_rich(samples, indices, input_dim, device, noise_std, rng),
+        obs: build_obs_tensor_rich(samples, indices, input_dim, device, noise, rng),
         act: build_act_tensor_rich(samples, indices, domains, device),
         next_obs: Tensor::<2>::from_data(TensorData::new(next_obs, [b, input_dim]), device),
         rew: Tensor::<2>::from_data(TensorData::new(rew, [b, 1]), device),
@@ -131,25 +131,13 @@ pub fn build_obs_tensor_rich(
     indices: &[usize],
     input_dim: usize,
     device: &Device,
-    noise_std: f32,
+    noise: InputNoise,
     rng: &mut u64,
 ) -> Tensor<2> {
     let b = indices.len();
     let mut obs = Vec::with_capacity(b * input_dim);
     for &idx in indices {
-        let src = &samples[idx].obs[..input_dim];
-        if noise_std <= 0.0 {
-            obs.extend_from_slice(src);
-        } else {
-            for &v in src {
-                *rng = splitmix64(*rng);
-                let u1 = (((*rng >> 40) as f32) + 1.0) / 16_777_217.0;
-                *rng = splitmix64(*rng);
-                let u2 = ((*rng >> 40) as f32) / 16_777_216.0;
-                let g = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos();
-                obs.push(v + g * noise_std);
-            }
-        }
+        noise.append(&samples[idx].obs[..input_dim], rng, &mut obs);
     }
     Tensor::<2>::from_data(TensorData::new(obs, [b, input_dim]), device)
 }
@@ -294,7 +282,7 @@ pub fn compute_rollout_loss_ext(
     horizon: usize,
     use_film: bool,
     film_norm: bool,
-    noise_std: f32,
+    noise: InputNoise,
     lambda_radial_tail: f32,
     device: &Device,
     rng_state: &mut u64,
@@ -309,7 +297,7 @@ pub fn compute_rollout_loss_ext(
         crate::neural_burn::domain_onehot_tensor(&ds, device)
     });
     let mut z_roll = model.encode_mod_ext(
-        build_obs_tensor_rich(train, &init_idx, input_dim, device, noise_std, rng_state),
+        build_obs_tensor_rich(train, &init_idx, input_dim, device, noise, rng_state),
         r_doh.as_ref(),
         film_norm,
     );

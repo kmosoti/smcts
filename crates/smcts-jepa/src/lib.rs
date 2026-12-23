@@ -5,6 +5,7 @@ pub mod core_mode;
 pub mod embed;
 pub mod energy;
 pub mod ext_weights;
+pub mod input_noise;
 #[cfg(feature = "neural-burn")]
 pub mod neural_burn;
 #[cfg(feature = "neural-burn")]
@@ -56,6 +57,7 @@ pub use energy::{
     point_in_exclusion_padded,
 };
 pub use ext_weights::{JepaExtWeights, MlpHeadWeights, POLICY_ACTION_DIM, RF_ACTION_INPUT_DIM};
+pub use input_noise::InputNoise;
 pub use rich_obs::{
     RICH_AUX_DIM, RICH_OBS_INPUT_DIM, RICH_PATCH_DIM, pack_obs_for_dim, pack_obs_rich_crafter,
     pack_obs_rich_zendo,

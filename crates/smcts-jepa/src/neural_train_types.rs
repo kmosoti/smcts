@@ -1,5 +1,6 @@
 use crate::checkpoint::{OBS_INPUT_DIM, SigRegNormStats};
 use crate::core_mode::{CoreMode, DomainFilter};
+use crate::input_noise::InputNoise;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,6 +87,9 @@ impl Default for NeuralTrainConfig {
 pub struct Phase1aTrainOpts {
     pub rollout_horizon: usize,
     pub input_noise_std: f32,
+    /// See [`InputNoise::mix`].
+    #[serde(default)]
+    pub input_noise_mix: f32,
     pub lambda_denoiser: f32,
     pub lambda_radial_tail: f32,
     pub core_mode: CoreMode,
@@ -97,11 +101,22 @@ pub struct Phase1aTrainOpts {
     pub domain_filter: DomainFilter,
 }
 
+impl Phase1aTrainOpts {
+    #[must_use]
+    pub const fn input_noise(&self) -> InputNoise {
+        InputNoise {
+            std: self.input_noise_std,
+            mix: self.input_noise_mix,
+        }
+    }
+}
+
 impl Default for Phase1aTrainOpts {
     fn default() -> Self {
         Self {
             rollout_horizon: 1,
             input_noise_std: 0.0,
+            input_noise_mix: 0.0,
             lambda_denoiser: 0.10,
             lambda_radial_tail: 0.05,
             core_mode: CoreMode::Isolated,
@@ -165,6 +180,8 @@ pub struct NeuralTrainReport {
     pub core_mode: String,
     #[serde(default)]
     pub progress_boost: f32,
+    #[serde(default)]
+    pub input_noise_mix: f32,
     #[serde(default)]
     pub domain_filter: String,
     #[serde(default)]
