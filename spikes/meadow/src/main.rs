@@ -1,11 +1,18 @@
-//! Usage: `meadow <gates|selection|deafened|tune|watch> [identify] [rules] [talk] [seed] [tuition] [proper]`. Seeds are fixed, output is JSON
+//! Usage: `meadow <gates|selection|deafened|tune|watch|outsider|scale|cost> [identify] [rules] [talk] [seed] [tuition] [proper]`. Seeds are fixed, output is JSON
 //! lines. `3 2 0 0` is version 1 of the world.
 
+mod act;
 mod game;
+#[cfg(test)]
+mod guards;
+#[cfg(feature = "instinct")]
+mod instinct;
 mod mind;
+mod outsider;
+mod scale;
 mod selection;
 
-use game::{Channels, Game};
+use game::{Channels, Game, Map};
 use mind::{KINDS, Law, Mind, Traits, all_laws, poisonous};
 use rand::seq::SliceRandom;
 use rand::{Rng, RngCore};
@@ -36,11 +43,11 @@ impl Dial {
 }
 
 /// Default behaviour with two rules: accepts an unknown herb (22% poison), watches, never labels, half trusts.
-const PLAIN: Traits = Traits { risk: 0.3, watch: 1.0, mark: 0.0, honesty: 1.0, trust: 0.9, shove: 0.5, aim: 1.0 };
+pub const PLAIN: Traits = Traits { risk: 0.3, watch: 1.0, mark: 0.0, honesty: 1.0, trust: 0.9, shove: 0.5, aim: 1.0 };
 
 /// With three rules an unknown herb is poison about 31% of the time, so a risk of 0.3 would mean
 /// never eating at all.
-fn plain(rules: usize) -> Traits {
+pub fn plain(rules: usize) -> Traits {
     Traits { risk: if rules == 3 { 0.4 } else { PLAIN.risk }, ..PLAIN }
 }
 
@@ -49,7 +56,7 @@ pub fn mean(xs: &[f64]) -> f64 {
 }
 
 /// Mean and 95% interval of paired differences.
-fn paired(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+pub fn paired(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
     let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| x - y).collect();
     let m = mean(&d);
     let var = d.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (d.len() - 1) as f64;
@@ -68,6 +75,11 @@ pub fn shuffled_kinds(rng: &mut ChaCha8Rng) -> Vec<usize> {
     let mut k: Vec<usize> = (0..KINDS).collect();
     k.shuffle(rng);
     k
+}
+
+/// The 9 x 9 world with one law.
+pub fn small(laws: &[Law], law: Law, minds: Vec<Mind>, channels: Channels, rng: &mut ChaCha8Rng) -> Game {
+    Game::new(laws, vec![law], minds.into_iter().map(|m| vec![m]).collect(), channels, Map::SMALL, rng)
 }
 
 /// What the two veterans do; `None` means the newcomer is alone.
@@ -99,11 +111,11 @@ fn stage(scene: &Scene, laws: &[Law], dial: Dial, worlds: u64) -> Column {
             minds.push(Mind::new(scene.newcomer, laws));
             minds.extend(pasts.iter().map(|p| experienced(t, laws, law, &p[..VETERAN_KINDS])));
         }
-        let mut g = Game::new(laws, law, minds, scene.channels, &mut rng);
+        let mut g = small(laws, law, minds, scene.channels, &mut rng);
         g.play(TURNS, &mut rng);
         let new = &g.bodies[..g.bodies.len().min(2)];
         let avg = |f: &dyn Fn(&game::Body) -> f64| mean(&new.iter().map(f).collect::<Vec<_>>());
-        col.exam.push(100.0 * avg(&|b| b.mind.exam(law, dial.proper)));
+        col.exam.push(100.0 * avg(&|b| b.exam(&g.truth, dial.proper)));
         col.food.push(avg(&|b| f64::from(b.food)));
         col.deaths.push(avg(&|b| f64::from(b.deaths)));
         col.company_food.push(mean(&g.bodies[new.len()..].iter().map(|b| f64::from(b.food)).collect::<Vec<_>>()));
@@ -121,9 +133,9 @@ fn siblings(plain: Traits, laws: &[Law], dial: Dial, different: bool, each: usiz
         let pasts: Vec<Vec<usize>> = (0..4).map(|_| shuffled_kinds(&mut rng)).collect();
         let past = |i: usize| &pasts[if different { i } else { 0 }][..each];
         let minds = (0..4).map(|i| experienced(traits, laws, law, past(i))).collect();
-        let mut g = Game::new(laws, law, minds, channels, &mut rng);
+        let mut g = small(laws, law, minds, channels, &mut rng);
         g.play(TURNS, &mut rng);
-        col.exam.push(100.0 * mean(&g.bodies.iter().map(|b| b.mind.exam(law, dial.proper)).collect::<Vec<_>>()));
+        col.exam.push(100.0 * mean(&g.bodies.iter().map(|b| b.exam(&g.truth, dial.proper)).collect::<Vec<_>>()));
         col.food.push(mean(&g.bodies.iter().map(|b| f64::from(b.food)).collect::<Vec<_>>()));
         col.deaths.push(mean(&g.bodies.iter().map(|b| f64::from(b.deaths)).collect::<Vec<_>>()));
     }
@@ -140,7 +152,7 @@ fn show(name: &str, c: &Column) {
     );
 }
 
-fn contrast(gate: &str, a: (&str, &[f64]), b: (&str, &[f64])) {
+pub fn contrast(gate: &str, a: (&str, &[f64]), b: (&str, &[f64])) {
     let (m, lo, hi) = paired(a.1, b.1);
     println!(
         "{{\"exp\":\"contrast\",\"gate\":\"{gate}\",\"a\":\"{}\",\"b\":\"{}\",\"diff\":{m:.2},\"low\":{lo:.2},\"high\":{hi:.2}}}",
@@ -284,7 +296,7 @@ fn watch(dial: Dial) {
         experienced(teacher, &laws, law, &past[..VETERAN_KINDS]),
         experienced(teacher, &laws, law, &past[VETERAN_KINDS..2 * VETERAN_KINDS]),
     ];
-    let mut g = Game::new(&laws, law, minds, dial.channels(true, true), &mut rng);
+    let mut g = small(&laws, law, minds, dial.channels(true, true), &mut rng);
     for turn in 0..TURNS {
         g.round(&mut rng);
         if turn % 10 == 9 {
@@ -299,7 +311,7 @@ fn watch(dial: Dial) {
                     b.shoves,
                     b.labels,
                     b.witnessed,
-                    100.0 * b.mind.exam(law, dial.proper)
+                    100.0 * b.exam(&g.truth, dial.proper)
                 );
             }
         }
@@ -323,9 +335,16 @@ fn main() {
         Some("deafened") => deafened(dial),
         Some("tune") => tune(),
         Some("watch") => watch(dial),
+        Some("outsider") => outsider::report(dial, arg(6, 960) as f64),
+        Some("scale") => scale::report(dial),
+        Some("cost") => scale::cost(dial),
+        #[cfg(feature = "instinct")]
+        Some("instinct") => instinct::report(dial),
+        #[cfg(feature = "instinct")]
+        Some("denoise") => instinct::denoise(dial),
         _ => {
             eprintln!(
-                "usage: meadow <gates|selection|deafened|tune|watch> [identify] [rules] [talk] [seed] [tuition] [proper]"
+                "usage: meadow <gates|selection|deafened|tune|watch|outsider|scale|cost> [identify] [rules] [talk] [seed] [tuition] [proper]"
             )
         }
     }
