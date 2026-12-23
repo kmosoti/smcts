@@ -107,6 +107,8 @@ fn burn_multistep_rollout_and_film_mode_reduce_loss() {
             reward: 0.1,
             progress: (i as f32) / 64.0,
             feasible: true,
+            delta_progress: 1.0 / 64.0,
+            domain_id: (i % 2) as u8,
         });
         meta.push(((i / 16) as u64, (i % 16) as u16, (i % 2) as u8));
     }

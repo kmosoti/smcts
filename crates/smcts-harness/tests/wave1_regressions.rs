@@ -17,7 +17,7 @@ use std::fs;
 use std::process::Command;
 
 #[test]
-fn harvest_rebalance_does_not_triple_clone_zendo_and_preserves_crafter_windows() {
+fn harvest_curriculum_prefixes_produces_zero_clones_and_all_distinct() {
     let root = std::env::temp_dir().join(format!("smcts_wave1_reg_reb_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let base_dir = root.join("base");
@@ -25,7 +25,7 @@ fn harvest_rebalance_does_not_triple_clone_zendo_and_preserves_crafter_windows()
     let base_m = run_harvest_with_rebalance(
         &HarvestOptions {
             out_dir: base_dir.clone(),
-            train_seeds: 4,
+            train_seeds: 6,
             val_seeds: 1,
             cal_seeds: 1,
             max_steps: 64,
@@ -37,7 +37,7 @@ fn harvest_rebalance_does_not_triple_clone_zendo_and_preserves_crafter_windows()
     let reb_m = run_harvest_with_rebalance(
         &HarvestOptions {
             out_dir: reb_dir.clone(),
-            train_seeds: 4,
+            train_seeds: 6,
             val_seeds: 1,
             cal_seeds: 1,
             max_steps: 64,
@@ -46,10 +46,13 @@ fn harvest_rebalance_does_not_triple_clone_zendo_and_preserves_crafter_windows()
         true,
     )
     .expect("reb harvest");
-    assert_eq!(
-        reb_m.train.zendo_transitions,
-        2 * base_m.train.zendo_transitions,
-        "rebalance must clone each Zendo episode exactly once (2x, not 3x)"
+    assert_eq!(base_m.train.copied_transitions, 0);
+    assert_eq!(reb_m.train.copied_transitions, 0);
+    assert_eq!(base_m.train.distinct_transitions, base_m.train.transitions);
+    assert_eq!(reb_m.train.distinct_transitions, reb_m.train.transitions);
+    assert!(
+        !reb_m.train.distinct_feasible_by_action.is_empty(),
+        "expected per-action feasible distinct counts"
     );
     let read_recs = |dir: &std::path::Path| -> Vec<TrajectoryRecord> {
         fs::read_to_string(dir.join("train.jsonl"))
@@ -59,43 +62,11 @@ fn harvest_rebalance_does_not_triple_clone_zendo_and_preserves_crafter_windows()
             .map(|l| serde_json::from_str(l).expect("rec"))
             .collect()
     };
-    let base_recs = read_recs(&base_dir);
     let reb_recs = read_recs(&reb_dir);
-
-    let mut base_ep_ids = BTreeSet::new();
-    let mut qualifying_crafter_keys = BTreeSet::new();
-    for r in &base_recs {
-        base_ep_ids.insert(r.episode_id);
-        if r.env == "crafter" && ((r.action >= 7 && r.feasible) || r.progress >= 0.25) {
-            qualifying_crafter_keys.insert((r.task.clone(), r.seed));
-        }
-    }
-    assert!(
-        !qualifying_crafter_keys.is_empty(),
-        "expected at least one qualifying Crafter episode in harvest"
-    );
-
     let mut seen_ep_step = BTreeSet::new();
-    let mut zendo_copies: BTreeMap<(String, u64, u16), usize> = BTreeMap::new();
-    let mut cloned_crafter_step0 = BTreeSet::new();
     for r in &reb_recs {
         assert!(seen_ep_step.insert((r.episode_id, r.step)));
-        if r.env == "zendo" {
-            *zendo_copies
-                .entry((r.task.clone(), r.seed, r.step))
-                .or_insert(0) += 1;
-        } else if !base_ep_ids.contains(&r.episode_id) && r.step == 0 {
-            cloned_crafter_step0.insert((r.task.clone(), r.seed));
-        }
     }
-    assert!(
-        zendo_copies.values().all(|&c| c == 2),
-        "every Zendo transition must have exact 2 copies"
-    );
-    assert!(
-        qualifying_crafter_keys.is_subset(&cloned_crafter_step0),
-        "every qualifying Crafter episode must get a full contiguous clone starting at step 0"
-    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -145,18 +116,18 @@ fn crafter_subgoal_anchor_all_variants_and_distance_monotonicity() {
 
     let anchor = crafter_subgoal_anchor(&snap, CrafterSubgoal::GatherWood(1));
     let mut prev_d = f32::INFINITY;
-    for step_dist in [3.0f32, 2.0, 1.0, 0.0] {
+    for step_dist in [3.0f32, 2.0, 1.0] {
         let mut f = base_feat.clone();
         f.nearest_tree_dx = step_dist;
         f.nearest_tree_dy = 0.0;
         f.nearest_tree_dist = step_dist;
-        if step_dist == 0.0 {
+        if step_dist <= 1.0 {
             f.wood += 1.0;
         }
         let d = l2_distance_sq(&encode_crafter(&f), &anchor);
         assert!(
             d < prev_d,
-            "GatherWood anchor distance must shrink monotonically: {step_dist} -> {d} vs {prev_d}"
+            "GatherWood anchor distance must shrink monotonically toward adjacent dist=1.0: {step_dist} -> {d} vs {prev_d}"
         );
         prev_d = d;
     }
@@ -242,13 +213,11 @@ fn neural_pilot_cli_schedules_potential_denoiser_and_respects_cem_horizon() {
         (recs, rep)
     };
     let (r_def, rep_def) = run("h0", "0");
-    let (r_h5, _) = run("h5", "5");
+    let (r_h3, _) = run("h3", "3");
 
     assert!(
-        rep_def
-            .evaluations
-            .iter()
-            .any(|e| e.hypothesis == "N3" && e.comparison == "POTENTIAL_DENOISER vs NO_ENERGY")
+        !rep_def.evaluations.iter().any(|e| e.hypothesis == "N3"),
+        "mislabeled N3 must not appear in report"
     );
     let mut map_def = BTreeMap::new();
     for r in &r_def {
@@ -288,24 +257,24 @@ fn neural_pilot_cli_schedules_potential_denoiser_and_respects_cem_horizon() {
         .iter()
         .filter(|r| r.config == "A3" && r.env == "crafter")
     {
-        assert!(r.predictor_step_evals > 0 && r.predictor_step_evals % 192 == 0);
+        assert!(r.predictor_step_evals > 0 && r.predictor_step_evals % 320 == 0);
     }
-    for r in r_h5
+    for r in r_h3
         .iter()
         .filter(|r| r.config == "A3" && r.env == "crafter")
     {
-        assert!(r.predictor_step_evals > 0 && r.predictor_step_evals % 320 == 0);
+        assert!(r.predictor_step_evals > 0 && r.predictor_step_evals % 192 == 0);
     }
     let z_def: Vec<usize> = r_def
         .iter()
         .filter(|r| r.config == "A3" && r.env == "zendo")
         .map(|r| r.predictor_step_evals)
         .collect();
-    let z_h5: Vec<usize> = r_h5
+    let z_h3: Vec<usize> = r_h3
         .iter()
         .filter(|r| r.config == "A3" && r.env == "zendo")
         .map(|r| r.predictor_step_evals)
         .collect();
-    assert_eq!(z_def, z_h5, "Zendo horizon must stay fixed at 2");
+    assert_eq!(z_def, z_h3, "Zendo horizon must stay fixed at 1");
     let _ = fs::remove_dir_all(&root);
 }

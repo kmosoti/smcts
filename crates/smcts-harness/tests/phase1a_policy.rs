@@ -8,8 +8,9 @@ use smcts_harness::core_loop::handle_refutation_at_step;
 use smcts_harness::report::{HypothesisStatus, generate_report};
 use smcts_harness::telemetry::PilotRecord;
 use smcts_harness::zendo_policy::{
-    ZENDO_EXP_KOAN_ACTION_BASE, ZENDO_RULE_ACTION_BASE, select_zendo_step,
+    ZENDO_EXP_KOAN_ACTION_BASE, ZENDO_RULE_ACTION_BASE, ZendoMove, select_zendo_step,
 };
+use smcts_jepa::{ZENDO_EXP_COUNT, ZENDO_MOVE_COUNT};
 use smcts_verifier::{ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily};
 
 fn mk_rec(cfg: &str, task: &str, budget: u32, seed: u64, solved: bool) -> PilotRecord {
@@ -112,47 +113,52 @@ fn spurious_split_bans_only_infeasible_child_and_never_positive_witness() {
 }
 
 #[test]
-fn zendo_policy_maps_all_66_rules_uniformly_without_modulo_bias() {
+fn zendo_policy_maps_all_91_moves_uniformly_without_modulo_bias() {
     let all_rules = ZendoRule::all_rules();
     assert_eq!(all_rules.len(), 66);
+    assert_eq!(ZENDO_MOVE_COUNT, 91);
     let mut counts = vec![0usize; all_rules.len()];
     let mut koan_exps = 0usize;
-    for a0 in 0..17usize {
-        for a1 in 0..17usize {
-            let mut env = ZendoEnv::new(ZendoConfig {
-                seed: 1,
-                family: ZendoRuleFamily::SingleFeature,
-                max_steps: 16,
-            });
-            let mut vc = 0usize;
-            let (aids, ok, _, _) = select_zendo_step(
-                &mut env,
-                &all_rules,
-                &all_rules,
-                &[a0, a1],
-                false,
-                false,
-                &mut vc,
+    for mv_id in 0..ZENDO_MOVE_COUNT {
+        let mut env = ZendoEnv::new(ZendoConfig {
+            seed: 1,
+            family: ZendoRuleFamily::SingleFeature,
+            max_steps: 16,
+            hide_counterexamples: false,
+        });
+        let mut vc = 0usize;
+        let (aids, ok, _, _) = select_zendo_step(
+            &mut env,
+            &all_rules,
+            &all_rules,
+            &[mv_id],
+            false,
+            false,
+            &mut vc,
+        );
+        assert_eq!(vc, 1, "every non-blocked move must call the verifier once");
+        if aids[0].0 >= ZENDO_RULE_ACTION_BASE {
+            let ri = (aids[0].0 - ZENDO_RULE_ACTION_BASE) as usize;
+            assert_eq!(
+                ZendoMove::from_move_id(mv_id),
+                ZendoMove::SubmitRule(ri as u8)
             );
-            assert_eq!(vc, 1, "every non-blocked slot must call the verifier once");
-            if aids[0].0 >= ZENDO_RULE_ACTION_BASE {
-                counts[(aids[0].0 - ZENDO_RULE_ACTION_BASE) as usize] += 1;
-            } else {
-                assert!(
-                    (ZENDO_EXP_KOAN_ACTION_BASE..ZENDO_EXP_KOAN_ACTION_BASE + 25)
-                        .contains(&aids[0].0),
-                    "unexpected koan ActionId {:?}",
-                    aids[0]
-                );
-                assert!(ok, "synthesized koan must be accepted by ZendoEnv");
-                koan_exps += 1;
-            }
+            counts[ri] += 1;
+        } else {
+            assert!(
+                (ZENDO_EXP_KOAN_ACTION_BASE..ZENDO_EXP_KOAN_ACTION_BASE + ZENDO_EXP_COUNT as u16)
+                    .contains(&aids[0].0),
+                "unexpected koan ActionId {:?}",
+                aids[0]
+            );
+            assert!(ok, "synthesized koan must be accepted by ZendoEnv");
+            koan_exps += 1;
         }
     }
-    assert_eq!(koan_exps, 25);
+    assert_eq!(koan_exps, ZENDO_EXP_COUNT);
     assert!(
-        counts.iter().all(|&c| c == 4),
-        "expected exact 4 slots per rule, got {counts:?}"
+        counts.iter().all(|&c| c == 1),
+        "expected exact 1 slot per rule, got {counts:?}"
     );
 }
 

@@ -6,7 +6,7 @@ use smcts_harness::harvest::{HarvestOptions, TrajectoryRecord, run_harvest_with_
 use smcts_harness::neural_cli_args::parse_neural_pilot_args;
 use smcts_harness::neural_eval::{CemScoreTerms, score_cem_candidate};
 use smcts_harness::neural_train_cli::parse_train_jepa_args;
-use smcts_harness::report::{HypothesisStatus, generate_report};
+use smcts_harness::report::generate_report;
 use smcts_harness::schemas::CrafterSubgoal;
 use smcts_harness::telemetry::PilotRecord;
 use smcts_harness::zendo_policy::{
@@ -16,7 +16,7 @@ use smcts_jepa::{DomainFilter, ExclusionBox, compute_progress_weight, encode_cra
 use smcts_verifier::{
     CrafterConfig, CrafterEnv, CrafterTask, ZendoConfig, ZendoEnv, ZendoRule, ZendoRuleFamily,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 
 fn mk_rec(cfg: &str, task: &str, budget: u32, seed: u64, solved: bool) -> PilotRecord {
@@ -104,7 +104,7 @@ fn zendo_experiment_koans_are_oracle_free_deterministic_and_valid() {
             grounds.insert(p.grounded);
         }
     }
-    assert_eq!(counts.len(), 3);
+    assert_eq!(counts.len(), 4);
     assert_eq!(colors.len(), 3);
     assert_eq!(shapes.len(), 3);
     assert_eq!(sizes.len(), 3);
@@ -116,32 +116,27 @@ fn zendo_experiment_koans_are_oracle_free_deterministic_and_valid() {
         seed: 11,
         family: ZendoRuleFamily::SingleFeature,
         max_steps: 16,
+        hide_counterexamples: false,
     });
     let mut env_b = ZendoEnv::new(ZendoConfig {
         seed: 99,
         family: ZendoRuleFamily::ParityAndColor,
         max_steps: 16,
+        hide_counterexamples: false,
     });
     let (mut vc_a, mut vc_b) = (0usize, 0usize);
-    // joint = 15 * 17 + 12 = 267 -> exp_slot = 3
+    // move_id = 3 => TestKoan(3)
     let (aids_a, ok_a, _, _) = select_zendo_step(
         &mut env_a,
         &all_rules,
         &all_rules[..2],
-        &[15, 12],
+        &[3],
         false,
         false,
         &mut vc_a,
     );
-    let (aids_b, ok_b, _, _) = select_zendo_step(
-        &mut env_b,
-        &all_rules,
-        &[],
-        &[15, 12],
-        false,
-        false,
-        &mut vc_b,
-    );
+    let (aids_b, ok_b, _, _) =
+        select_zendo_step(&mut env_b, &all_rules, &[], &[3], false, false, &mut vc_b);
     assert!(ok_a && ok_b);
     assert_eq!(vc_a, 1);
     assert_eq!(vc_b, 1);
@@ -191,6 +186,7 @@ fn potential_shaping_blocks_loop_farming_and_gates_n3_report() {
         den_w: 0.0,
         den_term: 0.0,
         min_feas: 1.0,
+        dis_pen: 0.0,
     };
     let s_loop1 = score_cem_candidate(&base_t);
     let s_loop5 = score_cem_candidate(&CemScoreTerms {
@@ -235,19 +231,10 @@ fn potential_shaping_blocks_loop_farming_and_gates_n3_report() {
         })
         .collect();
     let rep_ok = generate_report(&recs, 1000, 77);
-    let n3 = rep_ok
-        .evaluations
-        .iter()
-        .find(|e| e.hypothesis == "N3" && e.comparison == "POTENTIAL_DENOISER vs NO_ENERGY")
-        .expect("N3 present");
-    assert!(n3.p_holm < 0.05 && n3.status == HypothesisStatus::Supported);
-    let rep_dg = generate_report(&recs, 200, 77);
-    let n3_dg = rep_dg
-        .evaluations
-        .iter()
-        .find(|e| e.hypothesis == "N3" && e.comparison == "POTENTIAL_DENOISER vs NO_ENERGY")
-        .expect("N3 present");
-    assert_eq!(n3_dg.status, HypothesisStatus::Inconclusive);
+    assert!(
+        !rep_ok.evaluations.iter().any(|e| e.hypothesis == "N3"),
+        "mislabeled N3 (POTENTIAL_DENOISER vs NO_ENERGY) must be removed"
+    );
 }
 
 #[test]
@@ -275,10 +262,10 @@ fn harvest_rebalance_rare_replay_and_train_arg_parsing() {
     let _ = fs::remove_dir_all(&root);
     let base_dir = root.join("base");
     let reb_dir = root.join("reb");
-    let _ = run_harvest_with_rebalance(
+    let base_m = run_harvest_with_rebalance(
         &HarvestOptions {
             out_dir: base_dir.clone(),
-            train_seeds: 2,
+            train_seeds: 4,
             val_seeds: 1,
             cal_seeds: 1,
             max_steps: 48,
@@ -287,10 +274,10 @@ fn harvest_rebalance_rare_replay_and_train_arg_parsing() {
         false,
     )
     .expect("base harvest");
-    let _ = run_harvest_with_rebalance(
+    let reb_m = run_harvest_with_rebalance(
         &HarvestOptions {
             out_dir: reb_dir.clone(),
-            train_seeds: 2,
+            train_seeds: 4,
             val_seeds: 1,
             cal_seeds: 1,
             max_steps: 48,
@@ -299,6 +286,9 @@ fn harvest_rebalance_rare_replay_and_train_arg_parsing() {
         true,
     )
     .expect("reb harvest");
+    assert_eq!(base_m.train.copied_transitions, 0);
+    assert_eq!(reb_m.train.copied_transitions, 0);
+    assert_eq!(reb_m.train.distinct_transitions, reb_m.train.transitions);
     let read_recs = |dir: &std::path::Path| -> Vec<TrajectoryRecord> {
         fs::read_to_string(dir.join("train.jsonl"))
             .expect("read")
@@ -307,18 +297,11 @@ fn harvest_rebalance_rare_replay_and_train_arg_parsing() {
             .map(|l| serde_json::from_str(l).expect("rec"))
             .collect()
     };
-    let base_recs = read_recs(&base_dir);
     let reb_recs = read_recs(&reb_dir);
-    assert!(reb_recs.len() > base_recs.len());
+    assert!(!reb_recs.is_empty());
     let mut seen_ep_step = BTreeSet::new();
-    let mut copies: BTreeMap<(String, u64, u16), usize> = BTreeMap::new();
     for r in &reb_recs {
         assert!(seen_ep_step.insert((r.episode_id, r.step)));
-        *copies.entry((r.task.clone(), r.seed, r.step)).or_insert(0) += 1;
     }
-    assert!(
-        copies.values().all(|&c| c <= 3),
-        "each transition must be cloned at most twice (<= 3 copies)"
-    );
     let _ = fs::remove_dir_all(&root);
 }

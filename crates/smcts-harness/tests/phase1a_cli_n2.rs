@@ -73,7 +73,11 @@ fn report_gates_n2_denoiser_no_energy_on_holm_p_value() {
     let n2 = rep
         .evaluations
         .iter()
-        .find(|e| e.hypothesis == "N2" && e.comparison == "DENOISER_NO_ENERGY vs NO_ENERGY")
+        .find(|e| {
+            e.hypothesis == "N2"
+                && e.comparison == "DENOISER_NO_ENERGY vs NO_ENERGY"
+                && e.env.is_none()
+        })
         .expect("N2 evaluation present");
     assert!(
         n2.p_holm < 0.05 && n2.status == HypothesisStatus::Supported,
@@ -82,11 +86,15 @@ fn report_gates_n2_denoiser_no_energy_on_holm_p_value() {
         n2.status
     );
 
-    let rep_downgraded = generate_report(&recs, 200, 77);
+    let rep_downgraded = generate_report(&recs, 30, 77);
     let n2_dg = rep_downgraded
         .evaluations
         .iter()
-        .find(|e| e.hypothesis == "N2" && e.comparison == "DENOISER_NO_ENERGY vs NO_ENERGY")
+        .find(|e| {
+            e.hypothesis == "N2"
+                && e.comparison == "DENOISER_NO_ENERGY vs NO_ENERGY"
+                && e.env.is_none()
+        })
         .expect("N2 evaluation present");
     assert_eq!(n2_dg.primary_ci.status, HypothesisStatus::Supported);
     assert!(

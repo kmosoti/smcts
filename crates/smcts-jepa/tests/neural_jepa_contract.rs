@@ -150,6 +150,8 @@ fn burn_jepa_training_reduces_loss_and_matches_cpu_checkpoint() {
             reward: if i.is_multiple_of(4) { -0.25 } else { 0.15 },
             progress: (i as f32) / 96.0,
             feasible: !i.is_multiple_of(4),
+            delta_progress: 1.0 / 96.0,
+            domain_id: (i % 2) as u8,
         });
     }
 
