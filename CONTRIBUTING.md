@@ -25,4 +25,7 @@ cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo xtask verify-slice
+
+# or everything CI runs, in one command
+cargo xtask verify
 ```

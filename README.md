@@ -1,6 +1,6 @@
 # `smcts`
 
-`smcts` is a Phase 0 experimental workspace implementing a Stratified Model-Constructing Transition System in Rust (`0.1.0`, zero ML weights).
+`smcts` is an experimental Rust workspace (`0.1.0`) implementing a Stratified Model-Constructing Transition System: a small neural world model paired with symbolic search, failure memory, and deterministic verifiers. Phase 0 used no ML weights; Phase 1 added a `1.5M`-parameter model; Phase 2 is specified and not yet started.
 
 ## Long-Term Goal and Phase 0 Rationale
 
@@ -27,6 +27,28 @@ cargo run -p smcts-harness -- pilot --out runs/
 cargo run -p smcts-harness -- report --in runs/ --out runs/report.json
 ```
 
+### Metamath testbed
+
+A proof-search world built on the propositional part of [`set.mm`](https://github.com/metamath/set.mm). It uses no neural network yet.
+
+```bash
+# Check every fixture proof with the kernel and every statement with truth tables
+cargo run --release -p smcts-harness -- metamath verify
+
+# Run the non-neural baselines and evaluate the acceptance gates
+cargo run --release -p smcts-harness -- metamath probe --split dev --out runs/mm
+
+# Same world with only the first 400 theorems available as lemmas (harder)
+cargo run --release -p smcts-harness -- metamath probe --split train --stride 12 --lemma-cap 400
+
+# Export found proofs so an outside verifier such as metamath-knife can check them
+cargo run --release -p smcts-harness -- metamath export --in runs/mm/probe.jsonl --out runs/mm/found.mm
+```
+
+### Checks
+
+`cargo xtask verify` runs everything CI runs. The stages can be run alone: `cargo xtask policy` (format, architecture, ledger, commit rules), `cargo xtask test`, and `cargo xtask neural`.
+
 Heavy Phase 0 soak tests (`PROPTEST_CASES=10000 cargo xtask soak`) and full pilot sweeps run on ephemeral CPU-only GCP Spot VMs rather than local developer laptops.
 
 ## Repository Layout
@@ -34,13 +56,13 @@ Heavy Phase 0 soak tests (`PROPTEST_CASES=10000 cargo xtask soak`) and full pilo
 ```text
 crates/
   smcts-core/       # #![no_std] + alloc Sans-I/O state machine (R+, R-_core, R-_cache, R^pi)
-  smcts-verifier/   # Pure-Rust Crafter & Zendo environments and deterministic verifiers
+  smcts-verifier/   # Crafter, Zendo & Metamath worlds with deterministic verifiers
   smcts-jepa/       # Continuous R^24 embeddings, CEM planner, grounded I5 energy, epsilon traps
   smcts-bridge/     # Hybrid CEGAR (D_max = 4) cell bisection & conformal safety bounds
   smcts-harness/    # CLI (`smcts`), 9-config ablation matrix, JSONL telemetry, bootstrap report
 xtask/              # Pure-Rust CI, architecture DAG, LOC (<= 350), and trust-boundary checks
 docs/               # Theory synthesis, architecture specs, hypotheses, ADRs, g15 readiness
-verification/       # Two-room trust-boundary policy (`trust-boundary.toml`)
+verification/       # Trust-boundary policy and the `set.mm` propositional fixture
 ```
 
 ## Documentation Map
@@ -49,6 +71,8 @@ verification/       # Two-room trust-boundary policy (`trust-boundary.toml`)
 - [Sans-I/O Architecture](docs/architecture/01-sans-io-architecture.md)
 - [Delivery Sequence (M0 Epics and Tasks)](docs/architecture/02-delivery-sequence.md)
 - [Preregistered Hypotheses and Ablations](docs/experiments/hypotheses.md)
+- [Phase 2 Architecture](docs/architecture/04-phase2-stratified-runtime.md), [Preregistration](docs/experiments/phase2-preregistration.md), and [Peer Review](docs/experiments/phase2-peer-review.md)
+- [Metamath Testbed: Contract, Gates, and Results](docs/experiments/phase2-metamath-testbed.md)
 - [Citations](docs/evidence/citations.md)
 - [Linear Rebase and Frozen-Proof ADR](docs/adr/0001-linear-rebase-frozen-proof.md)
 - [Phase 0 Gray-Area Resolutions](docs/adr/0002-phase0-gray-areas.md)
