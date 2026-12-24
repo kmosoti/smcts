@@ -9,6 +9,7 @@ use smcts_jepa::ext_weights::POLICY_ACTION_DIM;
 use smcts_jepa::{
     DOMAIN_CRAFTER, JepaCheckpoint, NEURAL_LATENT_DIM, NeuralArchConfig, RICH_OBS_INPUT_DIM,
 };
+use std::collections::BTreeSet;
 
 #[test]
 fn planner_options_parse_strictly() {
@@ -33,7 +34,7 @@ fn planner_options_parse_strictly() {
 }
 
 #[test]
-fn guided_plans_respect_the_mask_repeat_exactly_and_stop_at_the_noise_limit() {
+fn guided_plans_tilt_the_policy_respect_the_mask_and_stop_at_the_noise_limit() {
     let arch = NeuralArchConfig {
         input_dim: RICH_OBS_INPUT_DIM,
         hidden_dim: 32,
@@ -60,7 +61,7 @@ fn guided_plans_respect_the_mask_repeat_exactly_and_stop_at_the_noise_limit() {
     let mu = backend.ckpt().domain_mu_prior_cell(DOMAIN_CRAFTER);
     let mut open = [false; 17];
     (open[2], open[5], open[8]) = (true, true, true);
-    let run = |plan: &str| {
+    let run_seed = |plan: &str, seed: u64| {
         let inp = NeuralCemPlanInput {
             backend: &backend,
             ensemble: &[],
@@ -80,7 +81,7 @@ fn guided_plans_respect_the_mask_repeat_exactly_and_stop_at_the_noise_limit() {
             potential_shaping: false,
             budget: 64,
             horizon: 6,
-            seed: 11,
+            seed,
         };
         let ext = NeuralCemExtOpts {
             policy_weight: 1.0,
@@ -89,6 +90,17 @@ fn guided_plans_respect_the_mask_repeat_exactly_and_stop_at_the_noise_limit() {
         let plan = PlannerOptions::parse(plan).expect("valid");
         plan_action(&inp, &ext, plan, &mut NeuralPerfCounters::default()).expect("plans")
     };
+    let run = |plan: &str| run_seed(plan, 11);
+    // Tilting keeps the policy's variety: over many draws it uses every open move, as the policy
+    // does. Taking the top score every time is what made it pace.
+    for plan in ["policy", "guided:5"] {
+        let used: BTreeSet<usize> = (0..60).map(|s| run_seed(plan, s).actions[0]).collect();
+        assert_eq!(
+            used,
+            BTreeSet::from([2, 5, 8]),
+            "{plan} lost the policy's variety"
+        );
+    }
     for plan in ["policy", "guided", "guided:0.5"] {
         let (a, b) = (run(plan), run(plan));
         assert_eq!(a.actions, b.actions, "{plan} must replay exactly");
