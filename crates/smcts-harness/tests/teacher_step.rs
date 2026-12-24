@@ -19,8 +19,7 @@ fn follow(task: CrafterTask, turning: bool) -> (usize, usize) {
             } else {
                 0
             };
-            // As in harvest. Known gap: about one IronPickaxe map in six has no furnace spot.
-            let act = teacher_step(&env, next_subgoal(&snap), rot).unwrap_or(CrafterAction::Noop);
+            let act = teacher_step(&env, next_subgoal(&snap), rot).expect("always has a move");
             tables += usize::from(act == CrafterAction::PlaceTable);
             env.step(act);
         }
@@ -29,23 +28,27 @@ fn follow(task: CrafterTask, turning: bool) -> (usize, usize) {
     (solved, tables)
 }
 
+fn finishes(task: CrafterTask, least: usize) {
+    for turning in [false, true] {
+        let (solved, tables) = follow(task, turning);
+        assert!(solved >= least, "{task:?}: {solved} of 200 solved");
+        assert!(
+            task == CrafterTask::GatherWood || tables >= 190,
+            "{task:?}: {tables} tables"
+        );
+    }
+}
+
 #[test]
 fn the_teacher_finishes_tasks_when_followed_step_by_step() {
-    for turning in [false, true] {
-        for (task, least) in [
-            (CrafterTask::GatherWood, 200),
-            (CrafterTask::WoodTable, 200),
-            (CrafterTask::WoodPickaxe, 200),
-            (CrafterTask::StonePickaxe, 200),
-            (CrafterTask::IronPickaxe, 150),
-            (CrafterTask::SurvivalHazard, 190),
-        ] {
-            let (solved, tables) = follow(task, turning);
-            assert!(solved >= least, "{task:?}: {solved} of 200 solved");
-            assert!(
-                task == CrafterTask::GatherWood || tables >= 190,
-                "{task:?}: {tables} tables"
-            );
-        }
-    }
+    finishes(CrafterTask::GatherWood, 200);
+    finishes(CrafterTask::WoodTable, 200);
+    finishes(CrafterTask::WoodPickaxe, 200);
+    finishes(CrafterTask::StonePickaxe, 200);
+    finishes(CrafterTask::SurvivalHazard, 190);
+}
+
+#[test]
+fn the_teacher_makes_room_for_the_furnace() {
+    finishes(CrafterTask::IronPickaxe, 190);
 }
