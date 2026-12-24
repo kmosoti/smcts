@@ -266,3 +266,36 @@ pub fn guided_segment_rotated(
         }
     }
 }
+
+/// The teacher's action for this state alone. [`guided_segment_rotated`] plans several moves and
+/// means them to be carried out together, so its first move is not a policy: a plan that ends in
+/// placing a table never starts with it, and following first moves walks back and forth for ever.
+#[must_use]
+pub fn teacher_step(
+    env: &CrafterEnv,
+    subgoal: CrafterSubgoal,
+    rot: usize,
+) -> Option<CrafterAction> {
+    let finish = match subgoal {
+        CrafterSubgoal::PlaceTable => Some(CrafterAction::PlaceTable),
+        CrafterSubgoal::CraftWoodPickaxe => Some(CrafterAction::MakeWoodPickaxe),
+        CrafterSubgoal::CraftStonePickaxe => Some(CrafterAction::MakeStonePickaxe),
+        CrafterSubgoal::CraftWoodSword => Some(CrafterAction::MakeWoodSword),
+        _ => None,
+    };
+    // The verifier knows what each action needs; crafting needs a table beside, not in front.
+    if let Some(act) = finish
+        && env.verify_segment(&[act]).ok
+    {
+        let snap = env.snapshot();
+        let (dx, dy) = snap.facing.delta();
+        let front = (
+            isize::from(snap.player_x) + isize::from(dx),
+            isize::from(snap.player_y) + isize::from(dy),
+        );
+        if act != CrafterAction::PlaceTable || keeps_targets_reachable(env, front.0, front.1) {
+            return Some(act);
+        }
+    }
+    guided_segment_rotated(env, subgoal, rot).first().copied()
+}

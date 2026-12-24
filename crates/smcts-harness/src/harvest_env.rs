@@ -1,5 +1,5 @@
 use crate::config::TaskKind;
-use crate::crafter_plan::{guided_segment, next_subgoal};
+use crate::crafter_plan::{next_subgoal, teacher_step};
 use crate::features::crafter_snapshot_to_features;
 use crate::features_zendo::encode_zendo_history;
 use crate::harvest::{HARVEST_SCHEMA_VERSION, TrajectoryRecord};
@@ -38,10 +38,7 @@ fn record_crafter_rollout(
         let roll = rng.next_u64() % 100;
         let action = if roll < guided_pct {
             let subgoal = next_subgoal(&snap_before);
-            guided_segment(env, subgoal)
-                .first()
-                .copied()
-                .unwrap_or(CrafterAction::Noop)
+            teacher_step(env, subgoal, 0).unwrap_or(CrafterAction::Noop)
         } else {
             CrafterAction::ALL[(rng.next_u64() as usize) % CrafterAction::ALL.len()]
         };
@@ -146,8 +143,7 @@ pub fn harvest_crafter_curriculum_episode(
             1 => CrafterSubgoal::PlaceTable,
             _ => next_subgoal(&snap),
         };
-        let seg = guided_segment(&env, sg);
-        let Some(&act) = seg.first() else {
+        let Some(act) = teacher_step(&env, sg, 0) else {
             break;
         };
         let _ = env.step(act);

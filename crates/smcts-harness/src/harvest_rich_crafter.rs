@@ -1,5 +1,5 @@
 use crate::crafter_path::DIRS;
-use crate::crafter_plan::{guided_segment_rotated, next_subgoal};
+use crate::crafter_plan::{next_subgoal, teacher_step};
 use crate::features_rich::{crafter_dense_progress, crafter_snapshot_to_rich_obs};
 use crate::harvest_bin::{FLAG_CONTRASTIVE, FLAG_FEASIBLE, FLAG_TERMINAL, RichTrajectoryRecord};
 use crate::harvest_rich_zendo::fill_mc_returns;
@@ -139,10 +139,7 @@ fn record_crafter_rich(
         let prev_prog = crafter_dense_progress(&snap_before);
         let rot = (seed as usize).wrapping_add(usize::from(step)) & 3;
         let subgoal = next_subgoal(&snap_before);
-        let teacher = guided_segment_rotated(env, subgoal, rot)
-            .first()
-            .copied()
-            .unwrap_or(CrafterAction::Noop);
+        let teacher = teacher_step(env, subgoal, rot).unwrap_or(CrafterAction::Noop);
         let action = if (rng.next_u64() % 100) < guided_pct {
             teacher
         } else {
@@ -282,7 +279,7 @@ pub fn harvest_crafter_rich_curriculum(
                 _ => next_subgoal(&snap),
             }
         };
-        let Some(&act) = guided_segment_rotated(&env, sg, rot).first() else {
+        let Some(act) = teacher_step(&env, sg, rot) else {
             break;
         };
         let _ = env.step(act);
