@@ -72,6 +72,7 @@ verification/       # Trust-boundary policy and the `set.mm` propositional fixtu
 - [Sans-I/O Architecture](docs/architecture/01-sans-io-architecture.md)
 - [Delivery Sequence (M0 Epics and Tasks)](docs/architecture/02-delivery-sequence.md)
 - [Preregistered Hypotheses and Ablations](docs/experiments/hypotheses.md)
+- [Phase 1-D and Phase 2 Handoff](docs/experiments/phase1d-phase2-handoff.md): findings so far, how sure we are, and what is open
 - [Phase 2 Architecture](docs/architecture/04-phase2-stratified-runtime.md), [Preregistration](docs/experiments/phase2-preregistration.md), and [Peer Review](docs/experiments/phase2-peer-review.md)
 - [Metamath Testbed: Contract, Gates, and Results](docs/experiments/phase2-metamath-testbed.md)
 - [Phase 2 Iteration Proposal](docs/experiments/phase2-iteration-proposal.md) (not adopted) and [Egg Incubation World: What Holds Up](docs/experiments/phase2-egg-corroboration.md)
