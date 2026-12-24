@@ -1,6 +1,6 @@
 # Phase 1-C review: what holds, and why the model stalls
 
-Reviews `phase1c-findings.md` (on `develop` at `0d356c1`) against its evidence bundle. Counts were recomputed from the raw episode records. New runs are exploratory: they ran in a small cloud container on development or fresh maps, so they are not ledger-grade. No sealed maps were run.
+Reviews the [Phase 1-C findings](phase1c-findings.md) against its evidence bundle. Counts were recomputed from the raw episode records. New runs are exploratory: they ran in a small cloud container on development or fresh maps, so they are not ledger-grade. No sealed maps were run.
 
 ## The main finding: the training labels never say "place the table"
 
