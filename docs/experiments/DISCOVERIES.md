@@ -16,6 +16,7 @@ What we have learned, where the evidence is, and which test fails if a change un
 | D4 | Training data must not leak the answer: harvest and evaluation see the same inputs | [Phase 1-A synthesis](phase1a-multidimensional-synthesis.md) | `crates/smcts-harness/tests/zendo_codec_replay.rs::zendo_harvest_replays_identically_through_eval_policy_and_has_no_oracle_leak` |
 | D5 | Only 0.39% of Crafter moves are rejected, so refutation cannot close the Crafter gap | [iteration proposal](phase2-iteration-proposal.md) | none: needs the trained checkpoint and a full Crafter run |
 | D6 | The "denoiser" head is a gauge of understanding: it predicts the model's own error, so less noise means more understood. The planner currently uses it to avoid what it does not understand | [Meadow](phase2-meadow-world.md) | none: needs three training runs; replay with `meadow gauge` |
+| D21 | The first move of a multi-move plan is not a label for one state. Training on it hid every table placement and left the policy unable to pass the first task; a teacher must finish the task when followed one step at a time | [Phase 1-C review](phase1c-review.md) | `crates/smcts-harness/tests/teacher_step.rs::the_teacher_finishes_tasks_when_followed_step_by_step` |
 
 ## Proof search
 
