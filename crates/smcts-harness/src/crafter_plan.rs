@@ -2,6 +2,7 @@ use crate::crafter_path::{
     DIRS, bfs_path_where_rotated, dirs_rotated, keeps_targets_reachable, path_to_interact_rotated,
 };
 use crate::schemas::CrafterSubgoal;
+use crate::teacher_room::furnace_step;
 use smcts_verifier::{
     CrafterAction, CrafterEnv, CrafterSnapshot, CrafterTask, CrafterViolation, SegmentViolation,
     Tile,
@@ -297,5 +298,16 @@ pub fn teacher_step(
             return Some(act);
         }
     }
-    guided_segment_rotated(env, subgoal, rot).first().copied()
+    if let Some(&act) = guided_segment_rotated(env, subgoal, rot).first() {
+        return Some(act);
+    }
+    if subgoal != CrafterSubgoal::PlaceFurnace {
+        return None;
+    }
+    furnace_step(env).or_else(|| {
+        // Too far to see a way from here: walk up to the table first.
+        path_to_interact_rotated(env, Tile::Table, CrafterAction::Noop, rot)
+            .first()
+            .copied()
+    })
 }

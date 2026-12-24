@@ -42,6 +42,7 @@ pub mod sha256;
 pub mod spindle;
 pub mod spindle_wire;
 pub mod stats;
+pub mod teacher_room;
 pub mod telemetry;
 pub mod watch_http;
 pub mod watch_server;
