@@ -1,4 +1,5 @@
 use crate::config::{ExecMode, TargetAnchorMode, TaskKind, ZendoPlannerMode};
+use crate::neural_guided::PlannerOptions;
 use crate::neural_schedule::{parse_arms_csv, parse_tasks_csv};
 use smcts_jepa::CoreMode;
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ pub struct NeuralPilotArgs {
     pub value_weight: f32,
     pub policy_weight: f32,
     pub feas_log_weight: f32,
+    pub planner: PlannerOptions,
     pub tasks: Vec<TaskKind>,
     pub arms: Vec<String>,
 }
@@ -52,6 +54,7 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
         value_weight: 0.0,
         policy_weight: 0.0,
         feas_log_weight: 0.0,
+        planner: PlannerOptions::default(),
         tasks: Vec::new(),
         arms: Vec::new(),
     };
@@ -127,6 +130,12 @@ pub fn parse_neural_pilot_args(args: &[String]) -> Result<NeuralPilotArgs, Strin
             }
             "--feas-log-weight" => {
                 parsed.feas_log_weight = next_v(&mut i)?.parse().map_err(|e| format!("{e}"))?;
+            }
+            "--planner" => {
+                let v = next_v(&mut i)?;
+                parsed.planner = PlannerOptions::parse(&v).ok_or_else(|| {
+                    format!("invalid --planner: {v} (cem|policy|guided[:prior[:noise]])")
+                })?;
             }
             "--tasks" => parsed.tasks = parse_tasks_csv(&next_v(&mut i)?)?,
             "--arms" => parsed.arms = parse_arms_csv(&next_v(&mut i)?)?,

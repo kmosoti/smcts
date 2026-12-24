@@ -29,6 +29,7 @@ pub mod neural_diag;
 pub mod neural_eval;
 pub mod neural_eval_rollout;
 pub mod neural_eval_score;
+pub mod neural_guided;
 pub mod neural_schedule;
 pub mod neural_train_cli;
 pub mod neural_zendo;
