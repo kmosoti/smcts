@@ -155,6 +155,7 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         value_weight: p.value_weight,
         policy_weight: p.policy_weight,
         feas_log_weight: p.feas_log_weight,
+        planner: p.planner,
         ..NeuralRunOptions::default()
     };
     let schedule = build_neural_schedule(
@@ -312,6 +313,7 @@ pub fn cmd_neural_pilot(args: &[String]) -> Result<(), String> {
         "value_weight": p.value_weight,
         "policy_weight": p.policy_weight,
         "feas_log_weight": p.feas_log_weight,
+        "planner": format!("{:?}", p.planner),
         "spindle_accepted": spindle.stats().accepted,
         "milestones": summarize_milestones(&all_diags, p.max_budget),
         "core_mode": if ckpt.core_mode.is_empty() { "isolated" } else { &ckpt.core_mode },

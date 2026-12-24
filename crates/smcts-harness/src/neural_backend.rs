@@ -29,6 +29,8 @@ pub struct NeuralRunOptions {
     pub value_weight: f32,
     pub policy_weight: f32,
     pub feas_log_weight: f32,
+    /// How Crafter actions are chosen; Zendo keeps its own planner setting.
+    pub planner: crate::neural_guided::PlannerOptions,
 }
 
 impl Default for NeuralRunOptions {
@@ -51,6 +53,7 @@ impl Default for NeuralRunOptions {
             value_weight: 0.0,
             policy_weight: 0.0,
             feas_log_weight: 0.0,
+            planner: crate::neural_guided::PlannerOptions::default(),
         }
     }
 }

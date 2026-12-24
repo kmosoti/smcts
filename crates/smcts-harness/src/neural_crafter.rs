@@ -18,8 +18,8 @@ use crate::neural_crafter_step::{
 use crate::neural_diag::CrafterEpisodeDiag;
 use crate::neural_eval::{
     NeuralBackend, NeuralCemExtOpts, NeuralCemPlanInput, NeuralPerfCounters, NeuralRunOptions,
-    neural_cem_plan_ext,
 };
+use crate::neural_guided::plan_action;
 use crate::schemas::{
     crafter_action_schemas, crafter_fluent_specs, subgoal_fluent_id, task_goal_fluent,
 };
@@ -159,7 +159,7 @@ pub fn run_neural_crafter_with_diag(
             let cem_seed = seed
                 .wrapping_mul(0x9e37_79b9)
                 .wrapping_add(u64::from(total_iters));
-            let cem_res = neural_cem_plan_ext(
+            let cem_res = plan_action(
                 &NeuralCemPlanInput {
                     backend,
                     ensemble,
@@ -188,6 +188,7 @@ pub fn run_neural_crafter_with_diag(
                     seed: cem_seed,
                 },
                 &ext_opts,
+                opts.planner,
                 perf,
             )?;
             predictor_evals += cem_res.evals;
