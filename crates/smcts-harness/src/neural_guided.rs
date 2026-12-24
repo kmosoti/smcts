@@ -32,7 +32,7 @@ pub enum PlannerMode {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlannerOptions {
     pub mode: PlannerMode,
-    /// Weight of `ln(policy)` in the guided planner's final choice.
+    /// How far the policy's own odds outweigh what was imagined; 0 ignores the policy.
     pub prior_weight: f32,
     /// Stop an imagined path once the noise gauge passes this reading; 0 never stops.
     pub noise_limit: f32,
@@ -161,16 +161,24 @@ pub fn plan_action(
             break;
         }
     }
-    let score = |&a: &usize| {
+    // Tilt the policy's odds by what was imagined instead of always taking the top score, which
+    // repeats itself and paces. Weight 0 is the plain top score; a large weight is the policy.
+    let score = |a: usize| {
         let mine: Vec<usize> = (0..paths).filter(|&i| start[i] == a).collect();
         let sum: f32 = mine.iter().map(|&i| gain[i] + tail[i]).sum();
-        sum / mine.len() as f32 + plan.prior_weight * first[a].ln()
+        sum / mine.len() as f32
     };
-    let best = options
-        .iter()
-        .copied()
-        .max_by(|a, b| score(a).total_cmp(&score(b)))
-        .unwrap_or(options[0]);
+    let scores: Vec<f32> = options.iter().map(|&a| score(a)).collect();
+    let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let best = if plan.prior_weight > 0.0 {
+        let mut odds = vec![0.0f32; first.len()];
+        for (&a, &s) in options.iter().zip(&scores) {
+            odds[a] = first[a] * ((s - top) / plan.prior_weight).max(-30.0).exp();
+        }
+        draw(&odds, &mut rng)
+    } else {
+        options[scores.iter().position(|&s| s >= top).unwrap_or(0)]
+    };
     let ease = start
         .iter()
         .position(|&a| a == best)
