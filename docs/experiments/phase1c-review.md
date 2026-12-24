@@ -17,7 +17,7 @@ The scripted teacher plans several moves at once, for example "step left, step u
 
 `teacher_step` in `crafter_plan.rs` fixes this for all three harvesters. `tests/teacher_step.rs` follows the labels step by step and fails on the old ones.
 
-**Known gap:** on 34 of 200 iron-pickaxe maps the corrected teacher finds no spot for the furnace and stands still.
+**Gap, since fixed:** on about one iron-pickaxe map in six this teacher found no spot for the furnace and stood still. It now makes room and finishes 987 of 1,000 maps. The matched pairs below used the earlier version.
 
 ## Does fixing the labels help? Three matched pairs
 
@@ -29,8 +29,8 @@ Two data sets came from the same 160 training maps, one with old labels and one 
 | With the planner | 163, 162, 158 | 168, 166, 179 | 25 / 13, p = 0.07 |
 
 1. The label fix transforms the policy. The three corrected small models solve about as many episodes with no planning at all as `T9` solves with it (207), though on different maps.
-2. **The planner now holds the model back.** For the corrected models, the policy alone beats the planner on 29 maps and loses on 10 (p = 0.003). This comparison was not planned in advance.
-3. A likely reason, from the code: at horizon 5 the policy only suggests candidate plans. The winner is picked by predicted value alone, so a good first move can be outvoted. This has not been tested.
+2. For these models the policy alone beats the planner on 29 maps and loses on 10 (p = 0.003), a comparison not planned in advance. **It did not replicate:** they had practised on only 10% of the multi-step windows, and with full practice the planner and the policy tie. See [planning horizon](phase2-planning-horizon.md).
+3. The policy only suggests the first move of candidate plans, and the winner is picked by predicted value alone.
 4. Iron pickaxe is still unsolved: 0 to 2 of 48 in every condition.
 
 **Limits.** The models are small and trained on little data, and the arms differ in size (175,470 old against 123,702 corrected Crafter records) because solved episodes end sooner. `T9` itself has not been retrained.
@@ -38,8 +38,7 @@ Two data sets came from the same 160 training maps, one with old labels and one 
 ## Next
 
 1. Harvest again with corrected labels and retrain at full size on the GPU, before any milestone-filtered DAgger. Its labels come from the same teacher.
-2. Let the policy count in the planner's final choice, and require the planner to beat the policy alone on fresh maps. If it cannot, act without it.
-3. Fix the furnace gap in the teacher, then look at iron pickaxe again.
+2. Done: planners, horizons and the furnace gap are covered in [planning horizon](phase2-planning-horizon.md).
 
 ## What reproduces
 

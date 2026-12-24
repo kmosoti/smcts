@@ -17,6 +17,8 @@ What we have learned, where the evidence is, and which test fails if a change un
 | D5 | Only 0.39% of Crafter moves are rejected, so refutation cannot close the Crafter gap | [iteration proposal](phase2-iteration-proposal.md) | none: needs the trained checkpoint and a full Crafter run |
 | D6 | The "denoiser" head is a gauge of understanding: it predicts the model's own error, so less noise means more understood. The planner currently uses it to avoid what it does not understand | [Meadow](phase2-meadow-world.md) | none: needs three training runs; replay with `meadow gauge` |
 | D21 | The first move of a multi-move plan is not a label for one state. Training on it hid every table placement and left the policy unable to pass the first task; a teacher must finish the task when followed one step at a time | [Phase 1-C review](phase1c-review.md) | `crates/smcts-harness/tests/teacher_step.rs::the_teacher_finishes_tasks_when_followed_step_by_step` |
+| D22 | Always taking the top imagined score makes the agent pace and lose to its own policy. Imagination may tilt the policy's odds, not replace them, and stops at the gauge's limit | [Planning horizon](phase2-planning-horizon.md) | `crates/smcts-harness/tests/guided_planner.rs::guided_plans_respect_the_mask_repeat_exactly_and_stop_at_the_noise_limit` |
+| D23 | Practising 20 steps ahead keeps far imagination useful (error at 50 steps 0.66 against 1.11), but looking further wins no more games on tasks the policy already knows | [Planning horizon](phase2-planning-horizon.md) | none: needs six training runs |
 
 ## Proof search
 
