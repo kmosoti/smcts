@@ -1,4 +1,4 @@
-use crate::crafter_plan::{guided_segment_rotated, next_subgoal};
+use crate::crafter_plan::{next_subgoal, teacher_step};
 use crate::features_rich::{crafter_dense_progress, crafter_snapshot_to_rich_obs};
 use crate::harvest_bin::{FLAG_FEASIBLE, FLAG_TERMINAL, RichTrajectoryRecord};
 use crate::harvest_rich_crafter::{crafter_step_reward, probe_crafter_negatives};
@@ -80,10 +80,7 @@ pub fn harvest_crafter_dagger_episode(
         let prev_prog = crafter_dense_progress(&snap_before);
         let rot = (seed as usize).wrapping_add(usize::from(step)) & 3;
         let subgoal = next_subgoal(&snap_before);
-        let teacher = guided_segment_rotated(&env, subgoal, rot)
-            .first()
-            .copied()
-            .unwrap_or(CrafterAction::Noop);
+        let teacher = teacher_step(&env, subgoal, rot).unwrap_or(CrafterAction::Noop);
         let roll = rng.next_u64() % 100;
         let action = if roll < 75 {
             let z = ckpt.encode_cpu_slice(&obs, DOMAIN_CRAFTER);
