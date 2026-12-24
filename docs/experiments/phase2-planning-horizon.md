@@ -54,6 +54,21 @@ On about one iron-pickaxe map in six, no tile beside the table had the straight 
 
 Iron pickaxe is the hardest of the six tasks: the teacher needs 63 steps on average, against 22 for the stone pickaxe, and it is the only task that needs coal, iron and a furnace. This world has no diamonds.
 
+## Which phase this belongs to (proposal)
+
+| Work | Phase | Why |
+|---|---|---|
+| Corrected teacher, retraining at full size, 5 against 20-step practice | **1-D** | Same model, world and question. It repairs the training data behind the 1-B and 1-C models |
+| Policy-only as a standing baseline arm | **1-D** | Every Phase 2 claim has to beat it |
+| Remembered, verified skills | **2** (`X7`, wave 2.2) | Already preregistered there |
+| Planning only on known ground, by the gauge | **2** | A new decision rule. It needs its own hypothesis |
+
+1-D should finish first. Skills measured against a model that was never taught to place a table would look better than they are.
+
+**Proposed 1-D exit:** on fresh maps, the retrained policy alone at least matches `t9` with its planner, and the 5 against 20-step result is recorded either way. Then lock that model as the Phase 2 baseline.
+
+Per-game outcomes behind these tables and the label experiment are in [evidence/teacher-and-horizon.jsonl](evidence/teacher-and-horizon.jsonl): one row per model, planner and task, one digit per map.
+
 ## Next
 
 1. Retrain at full size with corrected labels and 20-step practice.
